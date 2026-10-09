@@ -152,6 +152,35 @@ describe('AgentManager process lifecycle', () => {
     });
   });
 
+  it('seeds history from stored messages when a resumed session is gone', () => {
+    agent.sessionId = 'expired-session';
+    agent.config.flags.resume = 'expired-session';
+    agent.messages = [
+      { id: 'm1', role: 'user', content: 'first question', timestamp: Date.now() },
+      { id: 'm2', role: 'assistant', content: 'first answer', timestamp: Date.now() },
+      { id: 'm3', role: 'user', content: 'follow-up that failed to resume', timestamp: Date.now() },
+    ];
+    store.saveAgent(agent);
+
+    (manager as unknown as {
+      handleClaudeMessage: (a: Agent, m: unknown) => void;
+    }).handleClaudeMessage(agent, {
+      type: 'result',
+      is_error: true,
+      errors: ['No conversation found with session ID: expired-session'],
+    });
+
+    const updated = store.getAgent(agent.id)!;
+    expect(updated.sessionId).toBeUndefined();
+    expect(updated.config.flags.resume).toBeUndefined();
+    expect(updated.status).toBe('error');
+    expect(updated.restoredConversationSeed).toContain('first question');
+    expect(updated.restoredConversationSeed).toContain('first answer');
+    expect(updated.restoredConversationSeed).toContain('follow-up that failed to resume');
+    // The error notice itself must not leak into the seed.
+    expect(updated.restoredConversationSeed).not.toContain('[Error]');
+  });
+
   it('reconciles an orphaned running agent to stopped when no process is tracked', () => {
     expect(store.getAgent(agent.id)?.status).toBe('running');
 

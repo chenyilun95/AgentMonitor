@@ -14,6 +14,7 @@ export function Dashboard() {
   const [deleteSessionFilesPolicy, setDeleteSessionFilesPolicy] = useState<DeleteSessionFilesPolicy>('keep');
   const [savedDirectories, setSavedDirectories] = useState<string[]>([]);
   const [directoryDialog, setDirectoryDialog] = useState<{ path: string; listing?: DirListing; error?: string } | null>(null);
+  const [newFolder, setNewFolder] = useState<{ name: string; error?: string } | null>(null);
   const [gitInfo, setGitInfo] = useState<Record<string, { isGit: boolean; root?: string; repositoryRoot?: string; branch?: string; upstream?: string }>>({});
   const [gitBusy, setGitBusy] = useState<string | null>(null);
   const [gitErrors, setGitErrors] = useState<Record<string, string>>({});
@@ -262,15 +263,34 @@ export function Dashboard() {
   };
 
   const handleNewPath = () => {
+    setNewFolder(null);
     setDirectoryDialog({ path: '' });
   };
 
+  const closeDirectoryDialog = () => {
+    setNewFolder(null);
+    setDirectoryDialog(null);
+  };
+
   const browseDirectory = async (path?: string) => {
+    setNewFolder(null);
     try {
       const listing = await api.listDirectory(path?.trim() || undefined);
       setDirectoryDialog(current => ({ path: current?.path || listing.path, listing }));
     } catch (err) {
       setDirectoryDialog(current => ({ path: current?.path || path || '', error: String(err) }));
+    }
+  };
+
+  const createFolder = async (parent: string, name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    try {
+      await api.createDirectory(parent, trimmed);
+      setNewFolder(null);
+      await browseDirectory(parent);
+    } catch (err) {
+      setNewFolder({ name, error: err instanceof Error ? err.message : String(err) });
     }
   };
 
@@ -282,7 +302,7 @@ export function Dashboard() {
       ));
       setGroupBy('project');
       localStorage.setItem('agentmonitor-group-by', 'project');
-      setDirectoryDialog(null);
+      closeDirectoryDialog();
     } catch (err) {
       setDirectoryDialog(current => ({ path: current?.path || path, listing: current?.listing, error: String(err) }));
     }
@@ -909,9 +929,12 @@ export function Dashboard() {
       )}
 
       {directoryDialog && (
-        <div className="modal-overlay" onClick={() => setDirectoryDialog(null)}>
+        <div className="modal-overlay" onClick={closeDirectoryDialog}>
           <div className="modal directory-picker-modal" onClick={(event) => event.stopPropagation()}>
-            <h2>{t('dashboard.newPath')}</h2>
+            <div className="directory-picker-header">
+              <h2>{t('dashboard.newPath')}</h2>
+              <p className="directory-picker-hint">{t('dashboard.newPathHint')}</p>
+            </div>
             <div className="directory-picker-input-row">
               <input
                 autoFocus
@@ -925,31 +948,72 @@ export function Dashboard() {
               <button className="btn btn-outline" onClick={() => void browseDirectory(directoryDialog.path)}>{t('common.browse')}</button>
               <button className="btn" disabled={!directoryDialog.path.trim()} onClick={() => void saveSelectedDirectory(directoryDialog.path)}>{t('common.select')}</button>
             </div>
+            {directoryDialog.error && <div className="form-error">{directoryDialog.error}</div>}
             {savedDirectories.length > 0 && (
-              <div className="directory-picker-history">
-                {savedDirectories
-                  .filter(path => !directoryDialog.path || path.toLowerCase().includes(directoryDialog.path.toLowerCase()))
-                  .map(path => (
-                    <button key={path} type="button" onClick={() => setDirectoryDialog(current => current ? { ...current, path } : null)}>{path}</button>
-                  ))}
+              <div className="directory-picker-section">
+                <span className="directory-picker-label">{t('dashboard.savedPaths')}</span>
+                <div className="directory-picker-history">
+                  {savedDirectories
+                    .filter(path => !directoryDialog.path || path.toLowerCase().includes(directoryDialog.path.toLowerCase()))
+                    .map(path => (
+                      <button key={path} type="button" onClick={() => setDirectoryDialog(current => current ? { ...current, path } : null)}>
+                        <span className="directory-picker-history-icon" aria-hidden="true">📁</span>
+                        <span className="directory-picker-history-path">{path}</span>
+                      </button>
+                    ))}
+                </div>
               </div>
             )}
-            {directoryDialog.error && <div className="form-error">{directoryDialog.error}</div>}
             {directoryDialog.listing && (
               <div className="dir-browser directory-picker-browser">
                 <div className="directory-picker-current">
                   <code>{directoryDialog.listing.path}</code>
-                  <button className="btn btn-sm" onClick={() => void saveSelectedDirectory(directoryDialog.listing!.path)}>{t('common.select')}</button>
-                </div>
-                {directoryDialog.listing.parent && directoryDialog.listing.parent !== directoryDialog.listing.path && (
-                  <button type="button" className="dir-entry is-dir" onClick={() => void browseDirectory(directoryDialog.listing!.parent)}>../</button>
-                )}
-                {directoryDialog.listing.entries.filter(entry => entry.isDirectory).map(entry => (
-                  <div key={entry.path} className="directory-picker-entry">
-                    <button type="button" className="dir-entry is-dir" onClick={() => void browseDirectory(entry.path)}>{entry.name}/</button>
-                    <button type="button" className="btn btn-sm" onClick={() => void saveSelectedDirectory(entry.path)}>{t('common.select')}</button>
+                  <div className="directory-picker-current-actions">
+                    {newFolder ? null : (
+                      <button className="btn btn-sm btn-outline" onClick={() => setNewFolder({ name: '' })}>
+                        {t('dashboard.newFolder')}
+                      </button>
+                    )}
+                    <button className="btn btn-sm" onClick={() => void saveSelectedDirectory(directoryDialog.listing!.path)}>{t('dashboard.selectThisDir')}</button>
                   </div>
-                ))}
+                </div>
+                {newFolder && (
+                  <div className="directory-picker-newfolder">
+                    <div className="directory-picker-newfolder-row">
+                      <span className="directory-picker-history-icon" aria-hidden="true">📁</span>
+                      <input
+                        autoFocus
+                        value={newFolder.name}
+                        placeholder={t('dashboard.newFolderPlaceholder')}
+                        onChange={(event) => setNewFolder({ name: event.target.value })}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter' && newFolder.name.trim()) void createFolder(directoryDialog.listing!.path, newFolder.name);
+                          if (event.key === 'Escape') setNewFolder(null);
+                        }}
+                      />
+                      <button className="btn btn-sm" disabled={!newFolder.name.trim()} onClick={() => void createFolder(directoryDialog.listing!.path, newFolder.name)}>{t('common.create')}</button>
+                      <button className="btn btn-sm btn-outline" onClick={() => setNewFolder(null)}>{t('common.cancel')}</button>
+                    </div>
+                    {newFolder.error && <div className="form-error">{newFolder.error}</div>}
+                  </div>
+                )}
+                <div className="directory-picker-entries">
+                  {directoryDialog.listing.parent && directoryDialog.listing.parent !== directoryDialog.listing.path && (
+                    <button type="button" className="dir-entry is-dir" onClick={() => void browseDirectory(directoryDialog.listing!.parent)}>
+                      <span className="directory-picker-history-icon" aria-hidden="true">↩</span>
+                      <span>..</span>
+                    </button>
+                  )}
+                  {directoryDialog.listing.entries.filter(entry => entry.isDirectory).map(entry => (
+                    <div key={entry.path} className="directory-picker-entry">
+                      <button type="button" className="dir-entry is-dir" onClick={() => void browseDirectory(entry.path)}>
+                        <span className="directory-picker-history-icon" aria-hidden="true">📁</span>
+                        <span className="directory-picker-history-path">{entry.name}</span>
+                      </button>
+                      <button type="button" className="btn btn-sm" onClick={() => void saveSelectedDirectory(entry.path)}>{t('common.select')}</button>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
           </div>

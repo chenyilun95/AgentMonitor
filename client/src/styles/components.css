@@ -560,11 +560,36 @@
   width: min(720px, calc(100vw - 32px));
   max-height: min(720px, calc(100vh - 48px));
   overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.directory-picker-header h2 { margin: 0; }
+.directory-picker-hint {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.directory-picker-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.directory-picker-label {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
 }
 
 .directory-picker-input-row,
 .directory-picker-current,
-.directory-picker-entry {
+.directory-picker-entry,
+.directory-picker-newfolder-row {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -572,7 +597,8 @@
 
 .directory-picker-input-row input,
 .directory-picker-current code,
-.directory-picker-entry .dir-entry {
+.directory-picker-entry .dir-entry,
+.directory-picker-newfolder-row input {
   flex: 1;
   min-width: 0;
 }
@@ -580,27 +606,109 @@
 .directory-picker-history {
   display: flex;
   flex-direction: column;
-  margin: 8px 0;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 8px;
   overflow: hidden;
+  max-height: 180px;
+  overflow-y: auto;
 }
 
 .directory-picker-history button {
-  padding: 7px 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
   border: 0;
   border-bottom: 1px solid var(--border);
   background: var(--bg-secondary);
   color: var(--text-primary);
   text-align: left;
   cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.directory-picker-history-icon {
+  flex: none;
+  font-size: 14px;
+  line-height: 1;
+  opacity: 0.85;
+}
+
+.directory-picker-history-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .directory-picker-history button:last-child { border-bottom: 0; }
 .directory-picker-history button:hover { background: var(--bg-tertiary); }
-.directory-picker-browser { margin-top: 12px; }
-.directory-picker-current { padding: 8px 10px; }
-.directory-picker-entry .dir-entry { border: 0; text-align: left; }
+
+.directory-picker-browser {
+  margin-top: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.directory-picker-current {
+  padding: 10px 12px;
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border);
+}
+
+.directory-picker-current code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+}
+
+.directory-picker-current-actions {
+  flex: none;
+  display: flex;
+  gap: 6px;
+}
+
+.directory-picker-newfolder {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--accent, #6366f1) 8%, transparent);
+}
+
+.directory-picker-entries {
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.directory-picker-entry {
+  padding: 0 12px 0 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.directory-picker-entry:last-child { border-bottom: 0; }
+
+.directory-picker-entry .dir-entry,
+.directory-picker-entries > .dir-entry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border: 0;
+  text-align: left;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.directory-picker-entry .dir-entry:hover,
+.directory-picker-entries > .dir-entry:hover { background: var(--bg-tertiary); }
+
+.directory-picker-entries > .dir-entry {
+  width: 100%;
+  border-bottom: 1px solid var(--border);
+}
 
 /* --- Lightweight status indicators --- */
 .status {

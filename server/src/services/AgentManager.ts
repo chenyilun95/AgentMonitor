@@ -1253,16 +1253,27 @@ export class AgentManager extends EventEmitter {
           this.store.saveAgent(agent);
           this.updateAgentStatus(agent.id, 'stopped');
         } else {
+          const sessionNotFound = errors.some(e => e.includes('No conversation found'));
+          // Capture history before appending the error notice so the seed stays clean.
+          const historySeed = sessionNotFound && agent.messages.length > 0
+            ? agent.messages.map(m => `[${m.role}]: ${m.content}`).join('\n\n')
+            : undefined;
           agent.messages.push({
             id: uuid(),
             role: 'system',
             content: `[Error] ${errText}`,
             timestamp: Date.now(),
           });
-          // If session not found, clear the saved sessionId so next resume starts fresh
-          if (errors.some(e => e.includes('No conversation found'))) {
+          // The CLI transcript for this session is gone (e.g. cleaned up after
+          // cleanupPeriodDays). Clear the stale sessionId so the next message
+          // starts fresh, and seed it with the stored history so the
+          // conversation continues with context instead of starting blank.
+          if (sessionNotFound) {
             agent.sessionId = undefined;
             delete agent.config.flags.resume;
+            if (historySeed && !agent.restoredConversationSeed) {
+              agent.restoredConversationSeed = historySeed;
+            }
           }
           this.store.saveAgent(agent);
           this.updateAgentStatus(agent.id, 'error');

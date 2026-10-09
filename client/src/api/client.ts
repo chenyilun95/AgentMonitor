@@ -268,6 +268,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ path }),
     }),
+  createDirectory: (parent: string, name: string) =>
+    request<{ path: string }>('/directories/mkdir', {
+      method: 'POST',
+      body: JSON.stringify({ parent, name }),
+    }),
   deleteSavedDirectory: (path: string) =>
     request<{ ok: boolean }>(`/directories/saved?path=${encodeURIComponent(path)}`, { method: 'DELETE' }),
   getDirectoryGitInfo: (path: string) =>

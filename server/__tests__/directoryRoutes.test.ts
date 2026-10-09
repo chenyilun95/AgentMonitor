@@ -77,4 +77,34 @@ describe('saved directory routes', () => {
     });
     expect(response.status).toBe(400);
   });
+
+  it('creates a new folder under an existing parent', async () => {
+    const response = await request(app, 'POST', '/api/directories/mkdir', {
+      parent: projectDir,
+      name: 'new-folder',
+    });
+    expect(response.status).toBe(201);
+    const created = path.join(projectDir, 'new-folder');
+    expect(fs.existsSync(created)).toBe(true);
+    expect(fs.statSync(created).isDirectory()).toBe(true);
+    expect((response.body as { path: string }).path).toBe(created);
+  });
+
+  it('rejects folder names containing path separators', async () => {
+    const response = await request(app, 'POST', '/api/directories/mkdir', {
+      parent: projectDir,
+      name: '../escape',
+    });
+    expect(response.status).toBe(400);
+    expect(fs.existsSync(path.join(tmpDir, 'escape'))).toBe(false);
+  });
+
+  it('rejects creating a folder that already exists', async () => {
+    fs.mkdirSync(path.join(projectDir, 'dup'));
+    const response = await request(app, 'POST', '/api/directories/mkdir', {
+      parent: projectDir,
+      name: 'dup',
+    });
+    expect(response.status).toBe(409);
+  });
 });

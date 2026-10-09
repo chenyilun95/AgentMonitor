@@ -1,5 +1,6 @@
 import { Router } from 'express';
-import { existsSync, statSync } from 'fs';
+import { existsSync, statSync, mkdirSync } from 'fs';
+import { join } from 'path';
 import os from 'os';
 import { DirectoryBrowser, FileReadError } from '../services/DirectoryBrowser.js';
 import type { AgentStore } from '../store/AgentStore.js';
@@ -58,6 +59,35 @@ export function directoryRoutes(store?: AgentStore): Router {
       res.status(201).json({ path: portableUserPath(dirPath) });
     } catch {
       res.status(400).json({ error: 'Directory is not accessible' });
+    }
+  });
+
+  router.post('/mkdir', (req, res) => {
+    const rawParent = typeof req.body?.parent === 'string' ? req.body.parent.trim() : '';
+    const rawName = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    if (!rawParent || !rawName) {
+      res.status(400).json({ error: 'parent and name are required' });
+      return;
+    }
+    if (/[/\\]/.test(rawName) || rawName === '.' || rawName === '..') {
+      res.status(400).json({ error: 'Invalid folder name' });
+      return;
+    }
+    const parentPath = normalizeUserPath(rawParent);
+    try {
+      if (!existsSync(parentPath) || !statSync(parentPath).isDirectory()) {
+        res.status(400).json({ error: 'Parent directory does not exist' });
+        return;
+      }
+      const target = join(parentPath, rawName);
+      if (existsSync(target)) {
+        res.status(409).json({ error: 'Folder already exists' });
+        return;
+      }
+      mkdirSync(target, { recursive: true });
+      res.status(201).json({ path: portableUserPath(target) });
+    } catch {
+      res.status(400).json({ error: 'Unable to create folder' });
     }
   });
 
