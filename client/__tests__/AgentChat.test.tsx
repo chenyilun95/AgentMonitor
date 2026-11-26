@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { LanguageProvider } from '../src/i18n/LanguageContext';
 import { AgentChat } from '../src/pages/AgentChat';
@@ -74,6 +74,73 @@ afterEach(() => {
 });
 
 describe('AgentChat', () => {
+  describe('user message delivery', () => {
+    it('keeps streamed user turns and replies when an older Enter response arrives', async () => {
+      const agent = createMockAgent({ id: 'test-1', messages: [], lastActivity: 1 });
+      vi.mocked(apiMock.getAgent).mockResolvedValue(agent);
+      let resolveSend!: (value: Awaited<ReturnType<typeof apiMock.sendMessage>>) => void;
+      vi.mocked(apiMock.sendMessage).mockReturnValue(new Promise(resolve => { resolveSend = resolve; }));
+      renderAgentChat();
+      const input = await screen.findByRole('textbox');
+      fireEvent.change(input, { target: { value: 'First request' } });
+      fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' });
+      expect(apiMock.sendMessage).toHaveBeenCalledOnce();
+      const messageId = vi.mocked(apiMock.sendMessage).mock.calls[0][2]!;
+      const sent = createMockMessage({ id: messageId, role: 'user', content: 'First request', timestamp: 2 });
+      const next = createMockMessage({ role: 'user', content: 'Second request from another tab', timestamp: 3 });
+      const reply = createMockMessage({ content: 'Processing second request', timestamp: 4 });
+      act(() => {
+        mockSocket.simulateEvent('agent:delta', {
+          agentId: agent.id,
+          delta: { messages: [sent, next, reply], status: 'running', lastActivity: 4 },
+        });
+      });
+      expect(document.querySelectorAll('[data-testid=virtuoso] .chat-message.user')).toHaveLength(2);
+
+      await act(async () => resolveSend({
+        ok: true, disposition: 'started',
+        agent: { ...agent, status: 'running', messages: [sent], lastActivity: 2 },
+      }));
+      expect(document.querySelectorAll('[data-testid=virtuoso] .chat-message.user')).toHaveLength(2);
+      expect(screen.getByText('Processing second request')).toBeInTheDocument();
+    });
+
+    it('shows a queued user turn before output and does not requeue it after a late response', async () => {
+      const agent = createMockAgent({ id: 'test-1', status: 'running', messages: [], lastActivity: 1 });
+      vi.mocked(apiMock.getAgent).mockResolvedValue(agent);
+      let resolveSend!: (value: Awaited<ReturnType<typeof apiMock.sendMessage>>) => void;
+      vi.mocked(apiMock.sendMessage).mockReturnValue(new Promise(resolve => { resolveSend = resolve; }));
+      renderAgentChat();
+      const input = await screen.findByRole('textbox');
+      fireEvent.change(input, { target: { value: 'Queued request' } });
+      fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' });
+      const messageId = vi.mocked(apiMock.sendMessage).mock.calls[0][2]!;
+      expect(document.querySelector('.chat-notify-queue-item')).toHaveTextContent('Queued request');
+      expect(document.querySelectorAll('[data-testid=virtuoso] .chat-message.user')).toHaveLength(0);
+
+      const sent = createMockMessage({ id: messageId, role: 'user', content: 'Queued request', timestamp: 3 });
+      act(() => {
+        mockSocket.simulateEvent('agent:snapshot', {
+          agentId: agent.id, agent: { ...agent, queuedMessages: [], lastActivity: 3 },
+        });
+        mockSocket.simulateEvent('agent:delta', {
+          agentId: agent.id,
+          delta: { messages: [sent], status: 'running', lastActivity: 3 },
+        });
+      });
+      expect(document.querySelector('.chat-message.user')).toHaveTextContent('Queued request');
+      expect(document.querySelector('.thinking-dots')).not.toBeNull();
+
+      const queued = { id: messageId, text: 'Queued request', createdAt: 2 };
+      await act(async () => resolveSend({
+        ok: true, disposition: 'queued', queuedMessage: queued,
+        agent: { ...agent, queuedMessages: [queued], lastActivity: 2 },
+      }));
+      expect(document.querySelectorAll('[data-testid=virtuoso] .chat-message.user')).toHaveLength(1);
+      expect(document.querySelector('.chat-notify-queue-item')).toBeNull();
+    });
+  });
+
   describe('hooks ordering (React error #310 regression)', () => {
     it('renders loading state without crashing when agent is null', async () => {
       vi.mocked(apiMock.getAgent).mockReturnValue(new Promise(() => {}));

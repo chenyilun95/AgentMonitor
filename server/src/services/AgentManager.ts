@@ -932,8 +932,18 @@ export class AgentManager extends EventEmitter {
 
     // Emit lightweight delta with only new messages + metadata (efficient for tunnel)
     const newMessages = agent.messages.slice(prevMsgCount);
+    this.emitMessageDelta(agent, newMessages);
+
+    // Full snapshot for dashboard cards (less frequent)
+    const updated = this.store.getAgent(agentId);
+    if (updated) {
+      this.emit('agent:update', agentId, updated);
+    }
+  }
+
+  private emitMessageDelta(agent: Agent, newMessages: AgentMessage[]): void {
     if (newMessages.length > 0) {
-      this.emit('agent:delta', agentId, {
+      this.emit('agent:delta', agent.id, {
         messages: newMessages,
         status: agent.status,
         costUsd: agent.costUsd,
@@ -945,12 +955,6 @@ export class AgentManager extends EventEmitter {
         pendingQuestion: agent.pendingQuestion,
         currentBranch: agent.currentBranch,
       });
-    }
-
-    // Full snapshot for dashboard cards (less frequent)
-    const updated = this.store.getAgent(agentId);
-    if (updated) {
-      this.emit('agent:update', agentId, updated);
     }
   }
 
@@ -1966,7 +1970,7 @@ export class AgentManager extends EventEmitter {
     }
 
     // Message will be sent immediately — add to history now.
-    this.addUserMessageToHistory(agent, text);
+    this.addUserMessageToHistory(agent, text, queueMessageId);
 
     if (proc) {
       // status === 'waiting_input' with a live process
@@ -2096,7 +2100,7 @@ export class AgentManager extends EventEmitter {
     }
   }
 
-  private addUserMessageToHistory(agent: Agent, text: string): void {
+  private addUserMessageToHistory(agent: Agent, text: string, messageId?: string): void {
     if (agent.preRestoreSnapshot) {
       if (agent.preRestoreSnapshot.jsonlBackupPath) {
         try { unlinkSync(agent.preRestoreSnapshot.jsonlBackupPath); } catch { /* ok */ }
@@ -2106,12 +2110,13 @@ export class AgentManager extends EventEmitter {
     agent.runOutcome = undefined;
     const turnIndex = agent.messages.filter(m => m.role === 'user').length;
     this.takeCodeSnapshot(agent, turnIndex);
-    agent.messages.push({
-      id: uuid(),
+    const message: AgentMessage = {
+      id: messageId || uuid(),
       role: 'user',
       content: text,
       timestamp: Date.now(),
-    });
+    };
+    agent.messages.push(message);
     this.appendAgentLog(agent.id, {
       level: 'info',
       source: 'operator',
@@ -2120,6 +2125,9 @@ export class AgentManager extends EventEmitter {
     });
     agent.lastActivity = Date.now();
     this.store.saveAgent(agent);
+    // Dashboard snapshots omit full history. Publish the user turn through the
+    // same stream as model output, before the process can start responding.
+    this.emitMessageDelta(agent, [message]);
     this.emit('agent:update', agent.id, agent);
   }
 
@@ -2164,7 +2172,7 @@ export class AgentManager extends EventEmitter {
     this.store.saveAgent(agent);
     this.emit('agent:update', agentId, agent);
 
-    this.addUserMessageToHistory(agent, next.text);
+    this.addUserMessageToHistory(agent, next.text, next.id);
     this.pendingUserMessage.set(agentId, Date.now());
     const processText = next.interactionMode === 'plan'
       ? `${PLAN_MODE_INSTRUCTIONS}\n\nUser request:\n${next.text}`

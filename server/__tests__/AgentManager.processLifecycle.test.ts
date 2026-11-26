@@ -43,6 +43,46 @@ describe('AgentManager process lifecycle', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
+  it.each(['claude', 'codex'] as const)('streams an immediate %s user turn before starting model output', (provider) => {
+    agent.config.provider = provider;
+    const onDelta = vi.fn();
+    manager.on('agent:delta', onDelta);
+    vi.spyOn(manager as unknown as { startProcess: (value: Agent) => void }, 'startProcess')
+      .mockImplementation(() => {
+        expect(onDelta).toHaveBeenCalledExactlyOnceWith(agent.id, expect.objectContaining({
+          messages: [expect.objectContaining({ id: 'client-send', role: 'user', content: 'continue' })],
+        }));
+      });
+
+    expect(manager.sendMessage(agent.id, 'continue', 'client-send')?.disposition).toBe('started');
+    expect(onDelta).toHaveBeenCalledTimes(1);
+    expect(store.getAgent(agent.id)?.messages).toEqual(onDelta.mock.calls[0][1].messages);
+  });
+
+  it.each(['claude', 'codex'] as const)('streams a queued %s user turn only when it starts', (provider) => {
+    agent.config.provider = provider;
+    const processes = (manager as unknown as { processes: Map<string, AgentProcess> }).processes;
+    processes.set(agent.id, new AgentProcess());
+    const onDelta = vi.fn();
+    manager.on('agent:delta', onDelta);
+    vi.spyOn(manager as unknown as { startProcess: (value: Agent) => void }, 'startProcess')
+      .mockImplementation(() => {
+        expect(onDelta).toHaveBeenCalledExactlyOnceWith(agent.id, expect.objectContaining({
+          messages: [expect.objectContaining({ id: 'client-queued', role: 'user', content: 'next turn' })],
+        }));
+      });
+
+    expect(manager.sendMessage(agent.id, 'next turn', 'client-queued')?.disposition).toBe('queued');
+    expect(onDelta).not.toHaveBeenCalled();
+    expect(store.getAgent(agent.id)?.messages).toEqual([]);
+
+    processes.delete(agent.id);
+    (manager as unknown as { startNextQueuedMessage: (id: string) => void }).startNextQueuedMessage(agent.id);
+    expect(onDelta).toHaveBeenCalledTimes(1);
+    expect(store.getAgent(agent.id)?.messages).toEqual(onDelta.mock.calls[0][1].messages);
+    expect(store.getAgent(agent.id)?.queuedMessages).toEqual([]);
+  });
+
   it('restarts a turn when the tracked process is no longer running', () => {
     const staleProcess = new AgentProcess();
     const staleInternals = staleProcess as unknown as {

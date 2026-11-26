@@ -12,6 +12,7 @@ import { ChatMessageItem } from '../components/ChatMessageItem';
 import { getAgentStatusClass, getAgentStatusLabel } from '../lib/agentStatus';
 import { buildCommitPrompt, buildMergeToBasePrompt, buildUpdateFromBasePrompt } from '../lib/commitPrompt';
 import { buildResumeCommand } from '../lib/resumeCommand';
+import { mergeSentMessage } from '../lib/mergeSentMessage';
 import { getSlashCommandDefinitions, executeSlashCommand } from '../lib/slashCommands';
 import {
   getReasoningEffortLabel,
@@ -587,7 +588,7 @@ export function AgentChat() {
     const text = buildCommitPrompt(agent);
     try {
       const result = await api.sendMessage(id, text);
-      setAgent(result.agent);
+      setAgent(prev => mergeSentMessage(prev, result));
     } catch (err) {
       addLocalMessage(`[Error] ${String(err)}`);
     }
@@ -601,7 +602,7 @@ export function AgentChat() {
         ? buildUpdateFromBasePrompt(agent)
         : buildMergeToBasePrompt(agent);
       const result = await api.sendMessage(id, prompt);
-      setAgent(result.agent);
+      setAgent(prev => mergeSentMessage(prev, result));
     } catch (err) {
       addLocalMessage(`[Error] ${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -698,19 +699,7 @@ export function AgentChat() {
 
     try {
       const result = await api.sendMessage(id, text, queueMessageId);
-      setAgent(prev => {
-        if (!prev || result.disposition === 'started') return result.agent;
-        const queuedById = new Map((prev.queuedMessages || []).map(message => [message.id, message]));
-        for (const message of result.agent.queuedMessages || []) queuedById.set(message.id, message);
-        if (result.queuedMessage) queuedById.set(result.queuedMessage.id, result.queuedMessage);
-        return {
-          ...prev,
-          status: result.agent.status,
-          queuedMessages: Array.from(queuedById.values()).sort((a, b) => a.createdAt - b.createdAt),
-          queuePaused: result.agent.queuePaused,
-          lastActivity: Math.max(prev.lastActivity, result.agent.lastActivity),
-        };
-      });
+      setAgent(prev => mergeSentMessage(prev, result));
     } catch (err) {
       setAgent(prev => prev ? {
         ...prev,
@@ -723,16 +712,17 @@ export function AgentChat() {
 
   const handleChoiceSelect = (choice: string) => {
     if (!id) return;
+    const messageId = `client-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     setAgent(prev => {
       if (!prev) return prev;
       return {
         ...prev,
         status: 'running' as Agent['status'],
-        messages: [...prev.messages, { id: `pending-${Date.now()}`, role: 'user', content: choice, timestamp: Date.now() }],
+        messages: [...prev.messages, { id: messageId, role: 'user', content: choice, timestamp: Date.now() }],
       };
     });
     setInputRequired(null);
-    api.sendMessage(id, choice);
+    api.sendMessage(id, choice, messageId);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
