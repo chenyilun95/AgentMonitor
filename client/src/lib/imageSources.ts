@@ -18,6 +18,14 @@ function normalizePath(filePath: string): string {
   return `${absolute ? '/' : ''}${parts.join('/')}`;
 }
 
+/** Build an asset URL from a decoded filesystem path. */
+export function resolveLocalAssetSource(workspacePath: string, localSource: string): string {
+  const resolved = localSource.startsWith('/')
+    ? normalizePath(localSource)
+    : normalizePath(`${workspacePath}/${localSource}`);
+  return withAppBasePath(`/api/directories/asset?path=${encodeURIComponent(resolved)}`);
+}
+
 /** Convert an agent-visible local image path into the authenticated asset route. */
 export function resolveImageSource(workspacePath: string, source?: string): string | undefined {
   if (!source) return source;
@@ -33,8 +41,5 @@ export function resolveImageSource(workspacePath: string, source?: string): stri
     // Keep malformed-but-usable paths unchanged.
   }
 
-  const resolved = localSource.startsWith('/')
-    ? normalizePath(localSource)
-    : normalizePath(`${workspacePath}/${localSource}`);
-  return withAppBasePath(`/api/directories/asset?path=${encodeURIComponent(resolved)}`);
+  return resolveLocalAssetSource(workspacePath, localSource);
 }

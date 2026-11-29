@@ -3,6 +3,32 @@ import { describe, expect, it, vi } from 'vitest';
 import { ChatMarkdown } from '../src/components/ChatMarkdown';
 
 describe('ChatMarkdown', () => {
+  it.each(['videos/demo.mp4', '/repo/videos/demo.mp4', 'file:///repo/videos/demo.mp4', 'sandbox:/repo/videos/demo.mp4'])('opens local media link %s in a new tab', source => {
+    const { getByRole } = render(<ChatMarkdown content={`[Play video](${source})`} workspacePath="/repo" />);
+    const link = getByRole('link', { name: 'Play video' });
+    expect(link).toHaveAttribute('href', '/api/directories/asset?path=%2Frepo%2Fvideos%2Fdemo.mp4');
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+  });
+
+  it('rewrites a bare URL on the dashboard origin into a playable media link', () => {
+    const { getByRole } = render(<ChatMarkdown content={`${window.location.origin}/home/user/videos/demo.mp4`} workspacePath="/home/user/project" />);
+    expect(getByRole('link')).toHaveAttribute('href', '/api/directories/asset?path=%2Fhome%2Fuser%2Fvideos%2Fdemo.mp4');
+  });
+
+  it('makes inline media paths clickable but leaves fenced source code alone', () => {
+    const { getByRole, container } = render(<ChatMarkdown content={'`videos/demo.mp4`\n\n```sh\nvideos/other.mp4\n```\n\n```\nvideos/plain.mp4\n```'} workspacePath="/repo" />);
+    expect(getByRole('link')).toHaveAttribute('href', '/api/directories/asset?path=%2Frepo%2Fvideos%2Fdemo.mp4');
+    expect(container.querySelector('pre a')).toBeNull();
+  });
+
+  it('preserves external links and still filters unsafe URL schemes', () => {
+    const { getByRole, getByText } = render(<ChatMarkdown content={'[Remote](https://example.com/demo.mp4) [Unsafe](javascript:alert) [Other](vbscript:notes.md)'} workspacePath="/repo" />);
+    expect(getByRole('link', { name: 'Remote' })).toHaveAttribute('href', 'https://example.com/demo.mp4');
+    expect(getByText('Unsafe')).toHaveAttribute('href', '');
+    expect(getByText('Other')).toHaveAttribute('href', '');
+  });
+
   it('renders inline and display math with KaTeX', () => {
     const { container } = render(
       <ChatMarkdown
