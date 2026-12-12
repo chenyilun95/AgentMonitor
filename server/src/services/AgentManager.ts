@@ -47,6 +47,7 @@ You are working in an isolated Git worktree on a dedicated agent branch.
 - Shared resources such as ports, databases, containers, and external caches are not isolated.`;
 
 export class AgentWorkspaceError extends Error {}
+export class ConversationBusyError extends Error {}
 
 interface DeleteAgentOptions {
   purgeSessionFiles?: boolean;
@@ -159,7 +160,7 @@ export class AgentManager extends EventEmitter {
         // Queued follow-ups must not auto-fire after a restart — pause them so the
         // user explicitly resumes, rather than replaying work against a fresh process.
         const hasQueued = !!agent.queuedMessages?.length;
-        if (hasQueued) agent.queuePaused = true;
+        if (hasQueued) this.updateQueue(agent, agent.queuedMessages!, true);
         agent.messages.push({
           id: uuid(),
           role: 'system',
@@ -693,7 +694,7 @@ export class AgentManager extends EventEmitter {
       const a = this.store.getAgent(agent.id);
       if (a) {
         a.pid = undefined;
-        a.queuePaused = !!a.queuedMessages?.length;
+        this.updateQueue(a, a.queuedMessages ?? [], !!a.queuedMessages?.length);
         a.runOutcome = 'failed';
         a.messages.push({
           id: uuid(),
@@ -2176,6 +2177,12 @@ export class AgentManager extends EventEmitter {
     this.store.saveAgent(agent);
   }
 
+  private updateQueue(agent: Agent, messages: AgentQueuedMessage[], paused = agent.queuePaused ?? false): void {
+    agent.queuedMessages = messages;
+    agent.queuePaused = paused;
+    agent.queueRevision = (agent.queueRevision ?? 0) + 1;
+  }
+
   private enqueueUserMessage(agent: Agent, text: string, messageId?: string): AgentQueuedMessage {
     const queuedMessage: AgentQueuedMessage = {
       id: messageId || uuid(),
@@ -2183,7 +2190,7 @@ export class AgentManager extends EventEmitter {
       createdAt: Date.now(),
       interactionMode: agent.interactionMode,
     };
-    agent.queuedMessages = [...(agent.queuedMessages || []), queuedMessage];
+    this.updateQueue(agent, [...(agent.queuedMessages || []), queuedMessage]);
     return queuedMessage;
   }
 
@@ -2196,7 +2203,7 @@ export class AgentManager extends EventEmitter {
       const count = (this.queueErrorCount.get(agentId) || 0) + 1;
       this.queueErrorCount.set(agentId, count);
       if (count >= 3) {
-        agent.queuePaused = true;
+        this.updateQueue(agent, agent.queuedMessages, true);
         agent.messages.push({
           id: uuid(),
           role: 'system',
@@ -2213,8 +2220,7 @@ export class AgentManager extends EventEmitter {
     }
 
     const next = agent.queuedMessages[0];
-    agent.queuedMessages = agent.queuedMessages.slice(1);
-    agent.queuePaused = false;
+    this.updateQueue(agent, agent.queuedMessages.slice(1), false);
     this.store.saveAgent(agent);
     this.emit('agent:update', agentId, agent);
 
@@ -2228,7 +2234,7 @@ export class AgentManager extends EventEmitter {
     } catch {
       // startProcess recorded the failure and preserved recovery state. Do not
       // throw from an exit callback or silently consume the remaining queue.
-      agent.queuePaused = !!agent.queuedMessages?.length;
+      this.updateQueue(agent, agent.queuedMessages ?? [], !!agent.queuedMessages?.length);
       this.store.saveAgent(agent);
     }
   }
@@ -2238,8 +2244,8 @@ export class AgentManager extends EventEmitter {
     if (!agent) return undefined;
     const queued = agent.queuedMessages || [];
     if (!queued.some(message => message.id === messageId)) return agent;
-    agent.queuedMessages = queued.filter(message => message.id !== messageId);
-    if (agent.queuedMessages.length === 0) agent.queuePaused = false;
+    const remaining = queued.filter(message => message.id !== messageId);
+    this.updateQueue(agent, remaining, remaining.length > 0 && !!agent.queuePaused);
     agent.lastActivity = Date.now();
     this.store.saveAgent(agent);
     this.emit('agent:update', agentId, agent);
@@ -2250,12 +2256,12 @@ export class AgentManager extends EventEmitter {
     const agent = this.store.getAgent(agentId);
     if (!agent) return undefined;
     if (!agent.queuedMessages?.length) {
-      agent.queuePaused = false;
+      this.updateQueue(agent, [], false);
       this.store.saveAgent(agent);
       return agent;
     }
     if (this.processes.has(agentId)) return agent;
-    agent.queuePaused = false;
+    this.updateQueue(agent, agent.queuedMessages, false);
     this.queueErrorCount.delete(agentId);
     if (agent.status === 'error') agent.status = 'stopped';
     this.store.saveAgent(agent);
@@ -2338,44 +2344,51 @@ export class AgentManager extends EventEmitter {
     }
   }
 
-  newConversation(agentId: string): Agent | undefined {
+  async newConversation(agentId: string): Promise<Agent | undefined> {
     this.assertNotRestoring(agentId);
     const agent = this.store.getAgent(agentId);
     if (!agent) return undefined;
+    this.restoringAgents.add(agentId);
+    try {
+      const proc = this.processes.get(agentId);
+      if (proc) {
+        await proc.stop();
+        if (this.processes.get(agentId) === proc) this.processes.delete(agentId);
+      }
 
-    const proc = this.processes.get(agentId);
-    if (proc) {
-      proc.stop();
-      this.processes.delete(agentId);
+      this.pendingUserMessage.delete(agentId);
+      this.completedTurns.delete(agentId);
+      this.pendingAutoCompact.delete(agentId);
+      this.lastStreamError.delete(agentId);
+      this.queueErrorCount.delete(agentId);
+      this.updateQueue(agent, [], false);
+      agent.messages = [];
+      agent.conversationRevision = Math.max(agent.conversationRevision ?? 0, agent.historyRevision ?? 0) + 1;
+      agent.historyRevision = agent.conversationRevision;
+      agent.status = 'stopped';
+      agent.runOutcome = 'canceled';
+      agent.pid = undefined;
+      agent.sessionId = undefined;
+      agent.currentTask = undefined;
+      agent.costUsd = undefined;
+      agent.tokenUsage = undefined;
+      agent.contextWindow = undefined;
+      agent.structuredOutput = undefined;
+      agent.restoredConversationSeed = undefined;
+      this.commitConversationRecovery(agent);
+      this.releaseCodeSnapshots(agent);
+      agent.pendingPlan = undefined;
+      agent.pendingQuestion = undefined;
+      agent.lastActivity = Date.now();
+      delete agent.config.flags.resume;
+
+      this.store.saveAgent(agent);
+      this.emit('agent:update', agentId, agent);
+      this.emit('agent:status', agentId, agent.status);
+      return agent;
+    } finally {
+      this.restoringAgents.delete(agentId);
     }
-
-    this.pendingUserMessage.delete(agentId);
-    agent.queuedMessages = [];
-    agent.queuePaused = false;
-    agent.messages = [];
-    agent.conversationRevision = Math.max(agent.conversationRevision ?? 0, agent.historyRevision ?? 0) + 1;
-    agent.historyRevision = agent.conversationRevision;
-    agent.status = 'stopped';
-    agent.runOutcome = 'canceled';
-    agent.pid = undefined;
-    agent.sessionId = undefined;
-    agent.currentTask = undefined;
-    agent.costUsd = undefined;
-    agent.tokenUsage = undefined;
-    agent.contextWindow = undefined;
-    agent.structuredOutput = undefined;
-    agent.restoredConversationSeed = undefined;
-    this.commitConversationRecovery(agent);
-    this.releaseCodeSnapshots(agent);
-    agent.pendingPlan = undefined;
-    agent.pendingQuestion = undefined;
-    agent.lastActivity = Date.now();
-    delete agent.config.flags.resume;
-
-    this.store.saveAgent(agent);
-    this.emit('agent:update', agentId, agent);
-    this.emit('agent:status', agentId, agent.status);
-    return agent;
   }
 
   waitForAgent(agentId: string, timeoutMs: number): Promise<{ status: string; timedOut: boolean }> {
@@ -2410,8 +2423,7 @@ export class AgentManager extends EventEmitter {
       if (agent) {
         agent.runOutcome = 'canceled';
         delete agent.pendingTurnMessageId;
-        agent.queuedMessages = [];
-        agent.queuePaused = false;
+        this.updateQueue(agent, [], false);
         this.store.saveAgent(agent);
       }
 
@@ -2732,8 +2744,7 @@ export class AgentManager extends EventEmitter {
     try {
       let warning: string | undefined;
       if (agent) {
-        agent.queuedMessages = [];
-        agent.queuePaused = false;
+        this.updateQueue(agent, [], false);
       }
 
       // Stop the running process first
@@ -2837,7 +2848,7 @@ export class AgentManager extends EventEmitter {
   }
 
   private assertNotRestoring(agentId: string): void {
-    if (this.restoringAgents.has(agentId)) throw new Error('Conversation stop or restore is in progress. Please retry when it finishes.');
+    if (this.restoringAgents.has(agentId)) throw new ConversationBusyError('Conversation stop or restore is in progress. Please retry when it finishes.');
   }
 
   getConversationTurns(agentId: string) {

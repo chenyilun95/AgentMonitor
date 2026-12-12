@@ -12,7 +12,7 @@ import { ChatMessageItem } from '../components/ChatMessageItem';
 import { getAgentStatusClass, getAgentStatusLabel } from '../lib/agentStatus';
 import { buildCommitPrompt, buildMergeToBasePrompt, buildUpdateFromBasePrompt } from '../lib/commitPrompt';
 import { buildResumeCommand } from '../lib/resumeCommand';
-import { mergeSentMessage } from '../lib/mergeSentMessage';
+import { mergeQueueState, mergeSentMessage } from '../lib/mergeSentMessage';
 import { getHistoryRevision } from '../lib/historyTurns';
 import { getSlashCommandDefinitions, executeSlashCommand } from '../lib/slashCommands';
 import {
@@ -158,7 +158,8 @@ function AgentChatSession() {
       setLoadError(false);
       void refreshDirectPeers(data);
       setAgent(prev => {
-        if (!prev || prev.id !== data.id || forceOverwrite || getHistoryRevision(prev) !== revision) return data;
+        if (!prev || prev.id !== data.id || getHistoryRevision(prev) !== revision) return data;
+        if (forceOverwrite) return { ...data, ...mergeQueueState(prev, data) };
         // Polling returns only the latest page. Merge it with any older pages
         // already loaded locally and retain optimistic messages.
         const byId = new Map(prev.messages.map(message => [message.id, message]));
@@ -171,7 +172,7 @@ function AgentChatSession() {
             total: Math.max(data.messagePage?.total ?? 0, messages.length),
           }
           : data.messagePage;
-        return { ...data, messages, messagePage };
+        return { ...data, ...mergeQueueState(prev, data), messages, messagePage };
       });
       // Initialize input history from existing user messages (most recent first)
       if (inputHistoryRef.current.length === 0 && data.messages) {
@@ -288,6 +289,7 @@ function AgentChatSession() {
           const messages = [...byId.values()];
           return {
             ...data.agent,
+            ...mergeQueueState(prev, data.agent),
             messages,
             messagePage: {
               ...(data.agent.messagePage ?? { hasMore: false, userTurnOffset: 0, oldestMessageId: messages[0]?.id }),
@@ -339,6 +341,7 @@ function AgentChatSession() {
       setAgent(prev => prev ? {
         ...prev,
         ...data.agent,
+        ...mergeQueueState(prev, data.agent),
         messages: prev.messages,
         messagePage: prev.messagePage,
         structuredOutput: data.agent.structuredOutput ?? prev.structuredOutput,
@@ -626,7 +629,7 @@ function AgentChatSession() {
     if (!id) return;
     try {
       const updated = await api.approvePlan(id);
-      setAgent(updated);
+      setAgent(prev => mergeSentMessage(prev, { agent: updated }));
       setInputRequired(null);
       addStatusNotice(t('chat.planApproved'));
     } catch (err) {
@@ -638,7 +641,7 @@ function AgentChatSession() {
     if (!id) return;
     try {
       const updated = await api.revisePlan(id);
-      setAgent(updated);
+      setAgent(prev => mergeSentMessage(prev, { agent: updated }));
       addStatusNotice(t('chat.planRevisionReady'));
       setTimeout(() => inputRef.current?.focus(), 100);
     } catch (err) {
@@ -650,7 +653,7 @@ function AgentChatSession() {
     if (!id) return;
     try {
       const updated = await api.answerQuestion(id, answers);
-      setAgent(updated);
+      setAgent(prev => mergeSentMessage(prev, { agent: updated }));
       setInputRequired(null);
     } catch (err) {
       addLocalMessage(`[Error] ${String(err)}`);
@@ -907,7 +910,7 @@ function AgentChatSession() {
       const updated = await api.updateReasoningEffort(id, nextEffort);
       setAgent(prev => {
         if (!prev) return updated;
-        if (updated.messages.length >= prev.messages.length) return updated;
+        if (updated.messages.length >= prev.messages.length) return { ...updated, ...mergeQueueState(prev, updated) };
         return {
           ...prev,
           config: updated.config,
@@ -1493,7 +1496,8 @@ function AgentChatSession() {
                     className="btn btn-sm btn-outline"
                     onClick={async () => {
                       try {
-                        setAgent(await api.resumeQueuedMessages(agent.id));
+                        const updated = await api.resumeQueuedMessages(agent.id);
+                        setAgent(prev => mergeSentMessage(prev, { agent: updated }));
                       } catch (err) {
                         addLocalMessage(`[Error] ${String(err)}`);
                       }
@@ -1512,7 +1516,8 @@ function AgentChatSession() {
                       title={t('common.delete')}
                       onClick={async () => {
                         try {
-                          setAgent(await api.cancelQueuedMessage(agent.id, q.id));
+                          const updated = await api.cancelQueuedMessage(agent.id, q.id);
+                          setAgent(prev => mergeSentMessage(prev, { agent: updated }));
                         } catch (err) {
                           addLocalMessage(`[Error] ${String(err)}`);
                         }

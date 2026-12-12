@@ -152,17 +152,22 @@ export function executeSlashCommand(cmd: string, ctx: SlashCommandContext): void
       break;
     case '/export': {
       if (agent) {
-        const exported = agent.messages
-          .map((m) => `[${m.role}] ${m.content}`)
-          .join('\n\n---\n\n');
-        const blob = new Blob([exported], { type: 'text/plain' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `${agent.name}-conversation.txt`;
-        a.click();
-        URL.revokeObjectURL(url);
-        addLocalMessage(t('chat.exportedMsg'));
+        api.getAgent(agent.id).then(fullAgent => {
+          const exported = fullAgent.messages
+            .map(message => `[${message.role}] ${message.content}`)
+            .join('\n\n---\n\n');
+          const blob = new Blob([exported], { type: 'text/plain' });
+          const url = URL.createObjectURL(blob);
+          try {
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = `${fullAgent.name}-conversation.txt`;
+            link.click();
+            addLocalMessage(t('chat.exportedMsg'));
+          } finally {
+            URL.revokeObjectURL(url);
+          }
+        }).catch(error => addLocalMessage(`[Error] ${String(error)}`));
       }
       break;
     }

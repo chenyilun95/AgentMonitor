@@ -114,6 +114,7 @@ export interface Agent {
   /** Compatibility alias; history mutations advance both revision fields together. */
   historyRevision?: number;
   queuedMessages?: AgentQueuedMessage[];
+  queueRevision?: number;
   queuePaused?: boolean;
   pendingIntegrationCleanup?: boolean;
   logs?: AgentLogEntry[];

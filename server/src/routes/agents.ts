@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
-import { AgentWorkspaceError, type AgentManager } from '../services/AgentManager.js';
+import { AgentWorkspaceError, ConversationBusyError, type AgentManager } from '../services/AgentManager.js';
 import type { AgentStore } from '../store/AgentStore.js';
 import type { ExternalAgentScanner } from '../services/ExternalAgentScanner.js';
 import type { AgentProvider } from '../models/Agent.js';
@@ -229,7 +229,7 @@ export function agentRoutes(manager: AgentManager, store: AgentStore): Router {
       }
       res.json({ ok: true, ...result, agent: sanitizeAgentSnapshot(agent) });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(err instanceof ConversationBusyError ? 409 : 500).json({ error: err instanceof Error ? err.message : String(err) });
     }
   });
 
@@ -397,13 +397,18 @@ export function agentRoutes(manager: AgentManager, store: AgentStore): Router {
     res.json({ ok: true });
   });
 
-  router.post('/:id/new-conversation', (req, res) => {
-    const agent = manager.newConversation(req.params.id);
-    if (!agent) {
-      res.status(404).json({ error: 'Agent not found' });
-      return;
+  router.post('/:id/new-conversation', async (req, res) => {
+    try {
+      const agent = await manager.newConversation(req.params.id);
+      if (!agent) {
+        res.status(404).json({ error: 'Agent not found' });
+        return;
+      }
+      res.json(sanitizeAgentSnapshot(agent));
+    } catch (error) {
+      res.status(error instanceof ConversationBusyError ? 409 : 500)
+        .json({ error: error instanceof Error ? error.message : String(error) });
     }
-    res.json(sanitizeAgentSnapshot(agent));
   });
 
   // Rename agent

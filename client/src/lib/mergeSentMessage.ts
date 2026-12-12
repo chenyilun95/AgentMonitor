@@ -1,6 +1,19 @@
 import type { AgentClientView, AgentQueuedMessage } from '@agent-monitor/shared';
 import { getHistoryRevision } from './historyTurns';
 
+export function mergeQueueState(current: AgentClientView, incoming: AgentClientView) {
+  const currentRevision = current.queueRevision ?? 0;
+  const incomingRevision = incoming.queueRevision ?? 0;
+  const latest = currentRevision === incomingRevision
+    ? (current.lastActivity > incoming.lastActivity ? current : incoming)
+    : (currentRevision > incomingRevision ? current : incoming);
+  return {
+    queuedMessages: latest.queuedMessages ?? [],
+    queuePaused: latest.queuePaused,
+    queueRevision: latest.queueRevision,
+  };
+}
+
 export function mergeSentMessage(
   current: AgentClientView | null,
   result: { agent: AgentClientView; queuedMessage?: AgentQueuedMessage },
@@ -16,9 +29,11 @@ export function mergeSentMessage(
   const byId = new Map(result.agent.messages.map(message => [message.id, message]));
   for (const message of current.messages) byId.set(message.id, message);
   const messages = [...byId.values()].sort((a, b) => a.timestamp - b.timestamp);
-  const queuedById = new Map((current.queuedMessages || []).map(message => [message.id, message]));
-  for (const message of result.agent.queuedMessages || []) queuedById.set(message.id, message);
-  if (result.queuedMessage) queuedById.set(result.queuedMessage.id, result.queuedMessage);
+  const queue = mergeQueueState(current, {
+    ...result.agent,
+    queuedMessages: result.agent.queuedMessages ?? (result.queuedMessage ? [result.queuedMessage] : []),
+  });
+  const queuedById = new Map(queue.queuedMessages.map(message => [message.id, message]));
   // The queue ID follows the user turn into history. A late HTTP response must
   // not put an already started turn back into the queue.
   for (const message of messages) queuedById.delete(message.id);
@@ -29,6 +44,7 @@ export function mergeSentMessage(
 
   return {
     ...latest,
+    ...queue,
     messages,
     queuedMessages: [...queuedById.values()].sort((a, b) => a.createdAt - b.createdAt),
     messagePage: {

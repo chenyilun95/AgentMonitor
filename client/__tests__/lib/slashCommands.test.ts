@@ -1,5 +1,11 @@
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { getSlashCommandDefinitions, executeSlashCommand, type SlashCommandContext } from '../../src/lib/slashCommands';
+import { api } from '../../src/api/client';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 const t = (key: string) => key;
 
@@ -64,6 +70,41 @@ describe('getSlashCommandDefinitions', () => {
 });
 
 describe('executeSlashCommand', () => {
+  it('/export retrieves all messages rather than exporting only the loaded page', async () => {
+    const context = makeContext();
+    context.agent!.messagePage = { hasMore: true, total: 4, userTurnOffset: 1 };
+    const full = { ...context.agent!, messagePage: undefined, messages: [
+      { id: 'older', role: 'user' as const, content: 'Earlier history outside the page', timestamp: 1 },
+      ...context.agent!.messages,
+    ] };
+    const getAgent = vi.spyOn(api, 'getAgent').mockResolvedValue(full);
+    const createObjectURL = vi.fn().mockReturnValue('blob:export');
+    vi.stubGlobal('URL', { createObjectURL, revokeObjectURL: vi.fn() });
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    executeSlashCommand('/export', context);
+    await vi.waitFor(() => expect(getAgent).toHaveBeenCalledWith('agent-1'));
+    await vi.waitFor(() => expect(createObjectURL).toHaveBeenCalledOnce());
+    const text = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(createObjectURL.mock.calls[0][0]);
+    });
+    expect(text).toContain('Earlier history outside the page');
+    expect(text).toContain('[assistant] hi there');
+  });
+
+  it('/export reports load failures instead of downloading incomplete history', async () => {
+    const context = makeContext();
+    vi.spyOn(api, 'getAgent').mockRejectedValue(new Error('history unavailable'));
+    const createObjectURL = vi.fn();
+    vi.stubGlobal('URL', { createObjectURL, revokeObjectURL: vi.fn() });
+    executeSlashCommand('/export', context);
+    await vi.waitFor(() => expect(context.addLocalMessage).toHaveBeenCalledWith(expect.stringContaining('history unavailable')));
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(context.addLocalMessage).not.toHaveBeenCalledWith('chat.exportedMsg');
+  });
+
   it('/help outputs all commands', () => {
     const ctx = makeContext();
     executeSlashCommand('/help', ctx);

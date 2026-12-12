@@ -155,6 +155,60 @@ describe('conversation recovery failures and concurrent requests', () => {
     expect(agent.status).toBe('running');
   });
 
+  it('waits for the old process before clearing a conversation or accepting a new turn', async () => {
+    const proc = new AgentProcess();
+    let finish!: () => void;
+    vi.spyOn(proc, 'stop').mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    const start = vi.spyOn(AgentProcess.prototype, 'start').mockImplementation(() => {});
+    (manager as unknown as { processes: Map<string, AgentProcess> }).processes.set(agent.id, proc);
+    let settled = false;
+    const resetting = Promise.resolve(manager.newConversation(agent.id)).then(result => {
+      settled = true;
+      return result;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    expect(agent.messages).toHaveLength(3);
+    expect(() => manager.sendMessage(agent.id, 'too early')).toThrow('in progress');
+    finish();
+    const reset = await resetting;
+    expect(reset?.messages).toEqual([]);
+    manager.sendMessage(agent.id, 'fresh turn');
+    expect(start).toHaveBeenCalledOnce();
+  });
+
+  it('keeps history and releases the reset lock when stopping fails', async () => {
+    const proc = new AgentProcess();
+    const stop = vi.spyOn(proc, 'stop').mockRejectedValueOnce(new Error('stop failed'));
+    (manager as unknown as { processes: Map<string, AgentProcess> }).processes.set(agent.id, proc);
+    await expect(manager.newConversation(agent.id)).rejects.toThrow('stop failed');
+    expect(agent.messages).toHaveLength(3);
+    expect(agent.sessionId).toBe('original');
+    expect(agent.historyRevision).toBeUndefined();
+    stop.mockResolvedValue();
+    await expect(manager.newConversation(agent.id)).resolves.toMatchObject({ messages: [], historyRevision: 1 });
+  });
+
+  it('revisions queue changes even when they share the same timestamp', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(100);
+    vi.spyOn(AgentProcess.prototype, 'start').mockImplementation(() => {});
+    manager.sendMessage(agent.id, 'first', 'first-id');
+    manager.sendMessage(agent.id, 'queued', 'queued-id');
+    expect(agent.queueRevision).toBe(1);
+    manager.sendMessage(agent.id, 'queued', 'queued-id');
+    expect(agent.queueRevision).toBe(1);
+    manager.cancelQueuedMessage(agent.id, 'queued-id');
+    expect(agent.queueRevision).toBe(2);
+    expect(agent.lastActivity).toBe(100);
+    manager.cancelQueuedMessage(agent.id, 'missing');
+    expect(agent.queueRevision).toBe(2);
+    manager.sendMessage(agent.id, 'another', 'another-id');
+    expect(agent.queueRevision).toBe(3);
+    await manager.stopAgent(agent.id);
+    expect(agent.queueRevision).toBe(4);
+    expect(agent.queuedMessages).toEqual([]);
+  });
+
   it('allows rewinding the revised message again after a failed send while retaining the original backup', async () => {
     await manager.restoreConversation(agent.id, 1, false);
     vi.spyOn(AgentProcess.prototype, 'start').mockImplementation(() => { throw new Error('spawn E2BIG'); });

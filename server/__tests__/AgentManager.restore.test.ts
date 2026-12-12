@@ -166,7 +166,7 @@ describe('AgentManager restoreConversation', () => {
       pendingQuestion: { id: 'question', toolUseId: 'tool', questions: [], sourceMessageId: 'source', createdAt: 1 },
     };
     store.saveAgent(agent);
-    manager.newConversation(agent.id);
+    await manager.newConversation(agent.id);
     expect(agent.historyRevision).toBe(5);
     expect(agent.conversationRevision).toBe(5);
     expect(agent.preRestoreSnapshot).toBeUndefined();
@@ -491,7 +491,7 @@ describe('AgentManager restoreConversation', () => {
     expect(store.getAgent(agent.id)?.config.prompt).toBe('continue after interrupt');
   });
 
-  it('starts a new empty conversation and clears resume state', () => {
+  it('starts a new empty conversation and clears resume state', async () => {
     const agent: Agent = {
       id: 'agent-new-conversation',
       name: 'New Conversation Test',
@@ -521,7 +521,7 @@ describe('AgentManager restoreConversation', () => {
     const stop = vi.fn();
     (manager as unknown as { processes: Map<string, { stop: () => void }> }).processes.set(agent.id, { stop });
 
-    const updated = manager.newConversation(agent.id);
+    const updated = await manager.newConversation(agent.id);
 
     expect(stop).toHaveBeenCalledOnce();
     expect(updated?.messages).toEqual([]);

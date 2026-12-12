@@ -18,6 +18,7 @@ vi.mock('../src/api/client', async () => ({
     getWikiConfig: vi.fn().mockResolvedValue({ exists: false }),
     getWikiPublicPages: vi.fn().mockResolvedValue({ pages: [] }),
     getConversationTurns: vi.fn(),
+    cancelQueuedMessage: vi.fn(),
     restoreConversation: vi.fn().mockResolvedValue({ restoredPrompt: '' }),
   },
 }));
@@ -65,6 +66,37 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
 describe('Agent chat history isolation', () => {
+  it('keeps queue cancellation when an older snapshot and refresh arrive later', async () => {
+    const queued = { id: 'queued', text: 'Canceled request', createdAt: 1 };
+    const original = { ...makeAgent(), queueRevision: 1, queuedMessages: [queued], lastActivity: 10 };
+    vi.mocked(api.getAgent).mockResolvedValue(original);
+    mount();
+    await screen.findByText('Canceled request');
+    await emitSnapshot({ ...original, queueRevision: 2, queuedMessages: [] });
+    await emitSnapshot(original);
+    await act(async () => socket.simulateEvent('connect'));
+    expect(screen.queryByText('Canceled request')).not.toBeInTheDocument();
+  });
+
+  it('handles cancellation responses that arrive out of order', async () => {
+    const first = { id: 'first', text: 'first queued', createdAt: 1 };
+    const second = { id: 'second', text: 'second queued', createdAt: 2 };
+    const original = { ...makeAgent(), queueRevision: 2, queuedMessages: [first, second], lastActivity: 10 };
+    vi.mocked(api.getAgent).mockResolvedValue(original);
+    let resolveFirst!: (agent: Agent) => void;
+    let resolveSecond!: (agent: Agent) => void;
+    vi.mocked(api.cancelQueuedMessage)
+      .mockReturnValueOnce(new Promise(resolve => { resolveFirst = resolve; }))
+      .mockReturnValueOnce(new Promise(resolve => { resolveSecond = resolve; }));
+    mount();
+    fireEvent.click(await screen.findByRole('button', { name: /first queued/ }));
+    fireEvent.click(screen.getByRole('button', { name: /second queued/ }));
+    await act(async () => resolveSecond({ ...original, queueRevision: 4, queuedMessages: [] }));
+    await act(async () => resolveFirst({ ...original, queueRevision: 3, queuedMessages: [second] }));
+    expect(screen.queryByText('first queued')).not.toBeInTheDocument();
+    expect(screen.queryByText('second queued')).not.toBeInTheDocument();
+  });
+
   it('isolates messages and drafts when switching agent routes', async () => {
     vi.mocked(api.getAgent).mockImplementation(async id => makeAgent(id));
     mount();

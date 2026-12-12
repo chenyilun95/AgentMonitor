@@ -170,6 +170,41 @@ describe('Agent operator routes', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
+  it('waits for conversation reset and rejects overlapping reset or send requests', async () => {
+    const agent: Agent = {
+      id: 'reset-route', name: 'Reset route', status: 'running',
+      config: { provider: 'codex', directory: tmpDir, prompt: '', flags: {} },
+      messages: [{ id: 'old', role: 'user', content: 'old history', timestamp: 1 }],
+      lastActivity: 1, createdAt: 1,
+    };
+    store.saveAgent(agent);
+    const proc = new AgentProcess();
+    let finish!: () => void;
+    const stop = vi.spyOn(proc, 'stop').mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    (manager as unknown as { processes: Map<string, AgentProcess> }).processes.set(agent.id, proc);
+    const pending = request(app, 'POST', `/api/agents/${agent.id}/new-conversation`, {});
+    try {
+      await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
+      const duplicate = await request(app, 'POST', `/api/agents/${agent.id}/new-conversation`, {});
+      expect(duplicate.status).toBe(409);
+      const send = await request(app, 'POST', `/api/agents/${agent.id}/message`, { text: 'too early' });
+      expect(send.status).toBe(409);
+      expect(agent.messages).toHaveLength(1);
+    } finally {
+      finish();
+    }
+    const completed = await pending;
+    expect(completed.status).toBe(200);
+    expect(completed.body).toMatchObject({ messages: [], historyRevision: 1 });
+    expect((await request(app, 'POST', '/api/agents/missing/new-conversation', {})).status).toBe(404);
+  });
+
+  it('reports asynchronous conversation-reset failures as JSON', async () => {
+    vi.spyOn(manager, 'newConversation').mockRejectedValue(new Error('stop failed'));
+    const response = await request(app, 'POST', '/api/agents/failing/new-conversation', {});
+    expect(response).toEqual({ status: 500, body: { error: 'stop failed' } });
+  });
+
   it('returns structured startup errors and restores the selected message beyond the first page', async () => {
     const agent: Agent = { id: 'recovery-route', name: 'Recovery', status: 'stopped',
       config: { provider: 'codex', directory: tmpDir, prompt: '', flags: {} },
