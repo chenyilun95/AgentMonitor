@@ -208,7 +208,7 @@ export function agentRoutes(manager: AgentManager, store: AgentStore): Router {
   // Send message to agent
   router.post('/:id/message', (req, res) => {
     const { text, queueMessageId } = req.body;
-    if (!text) {
+    if (typeof text !== 'string' || !text.trim()) {
       res.status(400).json({ error: 'text is required' });
       return;
     }
@@ -220,13 +220,17 @@ export function agentRoutes(manager: AgentManager, store: AgentStore): Router {
       res.status(400).json({ error: 'queueMessageId is invalid' });
       return;
     }
-    const result = manager.sendMessage(req.params.id, text, queueMessageId);
-    const agent = manager.getAgent(req.params.id);
-    if (!result || !agent) {
-      res.status(404).json({ error: 'Agent not found' });
-      return;
+    try {
+      const result = manager.sendMessage(req.params.id, text, queueMessageId);
+      const agent = manager.getAgent(req.params.id);
+      if (!result || !agent) {
+        res.status(404).json({ error: 'Agent not found' });
+        return;
+      }
+      res.json({ ok: true, ...result, agent: sanitizeAgentSnapshot(agent) });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
     }
-    res.json({ ok: true, ...result, agent: sanitizeAgentSnapshot(agent) });
   });
 
   router.post('/:id/integrate-and-delete', (req, res) => {
@@ -444,15 +448,22 @@ export function agentRoutes(manager: AgentManager, store: AgentStore): Router {
   });
 
   // Restore conversation to a previous turn
+  router.get('/:id/history', (req, res) => {
+    const turns = manager.getConversationTurns(req.params.id);
+    if (!turns) { res.status(404).json({ error: 'Agent not found' }); return; }
+    res.json({ turns });
+  });
+
   router.post('/:id/restore', async (req, res) => {
     try {
-      const { turnIndex, restoreCode, restoreConv } = req.body;
-      if (typeof turnIndex !== 'number') {
+      const { turnIndex, restoreCode, restoreConv, messageId } = req.body;
+      if ((messageId !== undefined && (typeof messageId !== 'string' || !messageId))
+        || (messageId === undefined && (!Number.isInteger(turnIndex) || turnIndex < 0))) {
         res.status(400).json({ error: 'turnIndex (number) is required' });
         return;
       }
       const result = await manager.restoreConversation(
-        req.params.id, Number(turnIndex), !!restoreCode, restoreConv !== false,
+        req.params.id, Number(turnIndex), !!restoreCode, restoreConv !== false, messageId,
       );
       res.json({ ok: true, ...result });
     } catch (err) {

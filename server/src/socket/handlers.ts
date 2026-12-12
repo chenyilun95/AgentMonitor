@@ -62,7 +62,13 @@ export function setupSocketHandlers(io: TypedServer, manager: AgentManager, term
     });
 
     socket.on('agent:send', ({ agentId, text }) => {
-      manager.sendMessage(agentId, text);
+      try {
+        manager.sendMessage(agentId, text);
+      } catch (err) {
+        // HTTP callers receive structured errors; legacy socket callers still
+        // see the persisted process error without taking down the server.
+        console.warn(`[Agent ${agentId}] Send failed:`, err instanceof Error ? err.message : err);
+      }
     });
 
     socket.on('agent:interrupt', (agentId) => {

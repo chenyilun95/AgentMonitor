@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentChat } from '../src/pages/AgentChat';
@@ -46,6 +46,9 @@ vi.mock('../src/api/client', async () => {
     ...actual,
     api: {
       getAgent: vi.fn(),
+      getConversationTurns: vi.fn(),
+      restoreConversation: vi.fn(),
+      sendMessage: vi.fn(),
       getAgents: vi.fn(),
       getRuntimeCapabilities: vi.fn(),
       getWikiConfig: vi.fn().mockResolvedValue({ exists: false }),
@@ -228,5 +231,80 @@ describe('AgentChat connection handling', () => {
       fireEvent.click(fab);
       expect(mockScrollToIndex).toHaveBeenCalledWith({ index: 'LAST', behavior: 'smooth' });
     }
+  });
+});
+
+describe('AgentChat rewind and resend', () => {
+  const fixture = (): Agent => ({
+    id: 'agent-1', name: 'Recovery chat', status: 'stopped',
+    config: { provider: 'codex', directory: '/tmp/project', prompt: '', flags: {} },
+    messages: [{ id: 'u59', role: 'user', content: 'Latest request', timestamp: 59 }],
+    messagePage: { hasMore: true, total: 200, oldestMessageId: 'u59' },
+    conversationRevision: 0, createdAt: 1, lastActivity: 59,
+  });
+  function mount(agent = fixture()) {
+    vi.mocked(api.getAgent).mockReset().mockResolvedValue(agent);
+    vi.mocked(api.getRuntimeCapabilities).mockRejectedValue(new Error('unused'));
+    render(<MemoryRouter initialEntries={['/agent/agent-1']}><LanguageProvider>
+      <Routes><Route path="/agent/:id" element={<AgentChat />} /></Routes>
+    </LanguageProvider></MemoryRouter>);
+  }
+  afterEach(() => { vi.clearAllMocks(); });
+
+  it('loads all history and restores by stable ID instead of the visible page index', async () => {
+    const turns = Array.from({ length: 60 }, (_, i) => ({ id: `u${i}`, content: `Request ${i}`, timestamp: i }));
+    vi.mocked(api.getConversationTurns).mockResolvedValue({ turns });
+    let finish!: (value: any) => void;
+    vi.mocked(api.restoreConversation).mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    mount();
+    await screen.findByText('Recovery chat');
+    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.keyDown(window, { key: 'Escape' });
+    const selected = await screen.findByRole('button', { name: /Request 59/ });
+    expect(screen.getByRole('button', { name: /Request 0 / })).toBeInTheDocument();
+    fireEvent.click(selected);
+    fireEvent.click(selected);
+    expect(api.restoreConversation).toHaveBeenCalledExactlyOnceWith('agent-1', 59, false, true, 'u59');
+    await act(async () => { finish({ restoredPrompt: 'Request 59', restoredCode: false, restoredConversation: true }); });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByRole('textbox')).toHaveValue('Request 59');
+  });
+
+  it('removes rewound messages and ignores stale snapshots and deltas', async () => {
+    mount();
+    await screen.findByText('Recovery chat');
+    const replacement = { ...fixture(), conversationRevision: 1, messages: [], lastActivity: 100 };
+    vi.mocked(api.getAgent).mockResolvedValue(replacement);
+    const snapshot = socket.on.mock.calls.find(([event]) => event === 'agent:snapshot')![1];
+    const delta = socket.on.mock.calls.find(([event]) => event === 'agent:delta')![1];
+    await act(async () => { snapshot({ agentId: 'agent-1', agent: replacement }); });
+    expect(screen.queryByText('Latest request')).not.toBeInTheDocument();
+    await act(async () => {
+      snapshot({ agentId: 'agent-1', agent: fixture() });
+      delta({ agentId: 'agent-1', delta: { messages: fixture().messages, status: 'running', conversationRevision: 0, lastActivity: 200 } });
+    });
+    expect(screen.queryByText('Latest request')).not.toBeInTheDocument();
+  });
+
+  it('guards duplicate sends, retains newer drafts on error, and retries with the same message ID', async () => {
+    let reject!: (reason: Error) => void;
+    vi.mocked(api.sendMessage).mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }));
+    mount();
+    await screen.findByText('Recovery chat');
+    const input = screen.getByRole('textbox');
+    const send = screen.getByRole('button', { name: /^(Send|发送)$/ });
+    fireEvent.change(input, { target: { value: 'Package videos' } });
+    fireEvent.click(send);
+    fireEvent.click(send);
+    expect(api.sendMessage).toHaveBeenCalledTimes(1);
+    const originalId = vi.mocked(api.sendMessage).mock.calls[0][2];
+    fireEvent.change(input, { target: { value: 'A newer draft' } });
+    await act(async () => { reject(new Error('spawn E2BIG')); });
+    expect(input).toHaveValue('A newer draft');
+    vi.mocked(api.sendMessage).mockResolvedValue({ ok: true, disposition: 'started', agent: fixture() });
+    fireEvent.change(input, { target: { value: 'Package videos' } });
+    fireEvent.click(send);
+    await waitFor(() => expect(api.sendMessage).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(api.sendMessage).mock.calls[1][2]).toBe(originalId);
   });
 });

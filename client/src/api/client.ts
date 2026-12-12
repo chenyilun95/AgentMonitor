@@ -192,10 +192,12 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ reasoningEffort }),
     }),
-  restoreConversation: (id: string, turnIndex: number, restoreCode: boolean, restoreConv = true) =>
+  getConversationTurns: (id: string) =>
+    request<{ turns: Array<{ id: string; content: string; timestamp: number }> }>(`/agents/${id}/history`),
+  restoreConversation: (id: string, turnIndex: number, restoreCode: boolean, restoreConv = true, messageId?: string) =>
     request<RestoreConversationResponse>('/agents/' + id + '/restore', {
       method: 'POST',
-      body: JSON.stringify({ turnIndex, restoreCode, restoreConv }),
+      body: JSON.stringify({ turnIndex, restoreCode, restoreConv, messageId }),
     }),
 
   // Templates

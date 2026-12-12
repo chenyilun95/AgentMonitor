@@ -9,7 +9,7 @@ export const claudeRunner: AgentRunner = {
     // -p is required for --resume to work in non-interactive mode.
     // --input-format stream-json keeps stdin open so follow-up messages can be sent after start.
     const args: string[] = [
-      '-p', shellEscape(opts.prompt),
+      '-p',
       '--output-format', 'stream-json',
       '--input-format', 'stream-json',
       '--verbose',

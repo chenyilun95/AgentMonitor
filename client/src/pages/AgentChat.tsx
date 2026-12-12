@@ -32,6 +32,8 @@ const TerminalView = lazy(() => import('../components/TerminalView').then(module
 
 export function AgentChat() {
   const { id } = useParams<{ id: string }>();
+  const routeIdRef = useRef(id);
+  routeIdRef.current = id;
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { t } = useTranslation();
@@ -65,6 +67,13 @@ export function AgentChat() {
   const [showHistoryPicker, setShowHistoryPicker] = useState(false);
   const [historyPickerIdx, setHistoryPickerIdx] = useState(0);
   const [historyRestoringIdx, setHistoryRestoringIdx] = useState<number | null>(null);
+  const [historyTurns, setHistoryTurns] = useState<Array<{ id: string; content: string; timestamp: number }>>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string>();
+  const restoringRef = useRef(false);
+  const sendingRef = useRef(false);
+  const retrySendRef = useRef<{ text: string; id: string } | null>(null);
+  const [sending, setSending] = useState(false);
   const [attachedFiles, setAttachedFiles] = useState<File[]>([]);
   const [uploadingCount, setUploadingCount] = useState(0);
   const [btwState, setBtwState] = useState<{ status: 'input' | 'loading' | 'answer'; question?: string; answer?: string; error?: string } | null>(null);
@@ -125,10 +134,13 @@ export function AgentChat() {
     if (!id) return;
     try {
       const data = await api.getAgent(id, { messageLimit: CHAT_MESSAGE_PAGE_SIZE });
+      if (routeIdRef.current !== id) return;
       setLoadError(false);
       void refreshDirectPeers(data);
       setAgent(prev => {
-        if (!prev || forceOverwrite) return data;
+        if (prev?.id === data.id && (data.conversationRevision || 0) < (prev.conversationRevision || 0)) return prev;
+        if (!prev || prev.id !== data.id || forceOverwrite
+          || (data.conversationRevision || 0) > (prev.conversationRevision || 0)) return data;
         // Polling returns only the latest page. Merge it with any older pages
         // already loaded locally and retain optimistic messages.
         const byId = new Map(prev.messages.map(message => [message.id, message]));
@@ -172,8 +184,10 @@ export function AgentChat() {
         messageLimit: CHAT_MESSAGE_PAGE_SIZE,
         beforeMessageId,
       });
+      if (routeIdRef.current !== id) return;
       setAgent(prev => {
         if (!prev) return page;
+        if (prev.id !== page.id || (prev.conversationRevision || 0) !== (page.conversationRevision || 0)) return prev;
         const existingIds = new Set(prev.messages.map(message => message.id));
         return {
           ...prev,
@@ -205,11 +219,12 @@ export function AgentChat() {
     };
 
     // Primary: incremental delta (lightweight, only new messages + metadata)
-    const onDelta = (data: { agentId: string; delta: { messages: Agent['messages']; status: string; costUsd?: number; tokenUsage?: Agent['tokenUsage']; contextWindow?: Agent['contextWindow']; lastActivity: number; interactionMode?: Agent['interactionMode']; pendingPlan?: Agent['pendingPlan']; pendingQuestion?: Agent['pendingQuestion']; currentBranch?: string } }) => {
+    const onDelta = (data: { agentId: string; delta: { conversationRevision?: number; messages: Agent['messages']; status: string; costUsd?: number; tokenUsage?: Agent['tokenUsage']; contextWindow?: Agent['contextWindow']; lastActivity: number; interactionMode?: Agent['interactionMode']; pendingPlan?: Agent['pendingPlan']; pendingQuestion?: Agent['pendingQuestion']; currentBranch?: string } }) => {
       if (data.agentId !== id) return;
       markSocketActivity();
       setAgent(prev => {
         if (!prev) return prev;
+        if ((data.delta.conversationRevision || 0) !== (prev.conversationRevision || 0)) return prev;
         const existingIds = new Set(prev.messages.map(m => m.id));
         const newMsgs = data.delta.messages.filter(m => !existingIds.has(m.id));
         const messages = [...prev.messages, ...newMsgs];
@@ -238,6 +253,8 @@ export function AgentChat() {
         markSocketActivity();
         setAgent(prev => {
           if (!prev) return data.agent;
+          if ((data.agent.conversationRevision || 0) < (prev.conversationRevision || 0)) return prev;
+          if ((data.agent.conversationRevision || 0) > (prev.conversationRevision || 0)) return data.agent;
           const byId = new Map(prev.messages.map(m => [m.id, m]));
           for (const m of data.agent.messages) byId.set(m.id, m);
           const messages = [...byId.values()];
@@ -281,14 +298,20 @@ export function AgentChat() {
     const onSnapshot = (data: { agentId: string; agent: Agent }) => {
       if (data.agentId !== id || !data.agent) return;
       markSocketActivity();
-      setAgent(prev => prev ? {
-        ...prev,
-        ...data.agent,
-        messages: prev.messages,
-        messagePage: prev.messagePage,
-        structuredOutput: data.agent.structuredOutput ?? prev.structuredOutput,
-        codeSnapshots: data.agent.codeSnapshots ?? prev.codeSnapshots,
-      } : prev);
+      if ((data.agent.conversationRevision || 0) > (agentRef.current?.conversationRevision || 0)) void fetchAgent(true);
+      setAgent(prev => {
+        if (!prev || (data.agent.conversationRevision || 0) < (prev.conversationRevision || 0)) return prev;
+        if ((data.agent.conversationRevision || 0) > (prev.conversationRevision || 0)) {
+          // Summary snapshots contain only a preview; fetch the replacement
+          // history instead of retaining messages from the previous revision.
+          return { ...data.agent, messages: [] };
+        }
+        return {
+          ...prev, ...data.agent, messages: prev.messages, messagePage: prev.messagePage,
+          structuredOutput: data.agent.structuredOutput ?? prev.structuredOutput,
+          codeSnapshots: data.agent.codeSnapshots ?? prev.codeSnapshots,
+        };
+      });
     };
     socket.on('agent:snapshot', onSnapshot);
 
@@ -371,11 +394,31 @@ export function AgentChat() {
     }
   }, [agent, agent?.config.flags.reasoningEffort, agent?.config.provider, runtimeCapabilities]);
 
-  const restoreHistoryTurn = useCallback(async (turnIndex: number, restoreCode = true, restoreConv = true) => {
-    if (!id || historyRestoringIdx !== null) return;
+  useEffect(() => {
+    if (!showHistoryPicker || !id) return;
+    let canceled = false;
+    setHistoryLoading(true);
+    setHistoryTurns([]);
+    setHistoryError(undefined);
+    api.getConversationTurns(id).then(({ turns }) => {
+      if (canceled) return;
+      setHistoryTurns(turns);
+      setHistoryPickerIdx(Math.max(0, turns.length - 1));
+    }).catch(err => {
+      if (!canceled) setHistoryError(String(err));
+    }).finally(() => {
+      if (!canceled) setHistoryLoading(false);
+    });
+    return () => { canceled = true; };
+  }, [id, showHistoryPicker]);
+
+  const restoreHistoryTurn = useCallback(async (turnIndex: number, restoreCode = false, restoreConv = true) => {
+    const turn = historyTurns[turnIndex];
+    if (!id || !turn || restoringRef.current || sendingRef.current || historyLoading) return;
+    restoringRef.current = true;
     setHistoryRestoringIdx(turnIndex);
     try {
-      const result = await api.restoreConversation(id, turnIndex, restoreCode, restoreConv);
+      const result = await api.restoreConversation(id, turnIndex, restoreCode, restoreConv, turn.id);
       if (result.restoredPrompt) {
         setInput(result.restoredPrompt);
       }
@@ -390,17 +433,17 @@ export function AgentChat() {
     } catch (err) {
       addLocalMessage(`[Error] ${String(err)}`);
     } finally {
+      restoringRef.current = false;
       setHistoryRestoringIdx(null);
     }
-  }, [fetchAgent, historyRestoringIdx, id, t]);
+  }, [fetchAgent, historyTurns, historyLoading, id, t]);
 
   // Esc key handler: single = interrupt, double = conversation history picker
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || composingRef.current || restoringRef.current) return;
       if (e.key === 'Escape') {
-        // Ignore Esc during IME composition (e.g. cancelling Chinese input candidates)
-        if (composingRef.current || e.isComposing) return;
-
+        e.preventDefault();
         // If history picker is open, close it
         if (showHistoryPicker) {
           setShowHistoryPicker(false);
@@ -427,7 +470,7 @@ export function AgentChat() {
             escTimerRef.current = null;
             const currentAgent = agentRef.current;
             if (id && currentAgent?.status === 'running') {
-              api.interruptAgent(id);
+              api.interruptAgent(id).catch(err => addLocalMessage(`[Error] ${String(err)}`));
               addStatusNotice(t('chat.interrupted'));
             }
           }, 500);
@@ -436,7 +479,7 @@ export function AgentChat() {
       }
       // Arrow-key navigation inside history picker
       if (showHistoryPicker) {
-        const userTurns = (agent as any)?.preRestoreUserTurns ?? agent?.messages.filter(m => m.role === 'user') ?? [];
+        const userTurns = historyTurns;
         if (e.key === 'ArrowDown') {
           e.preventDefault();
           setHistoryPickerIdx(i => Math.max(i - 1, 0));
@@ -453,7 +496,7 @@ export function AgentChat() {
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [id, agent, showHistoryPicker, historyPickerIdx, navigate, restoreHistoryTurn, t]);
+  }, [id, agent, showHistoryPicker, historyPickerIdx, historyTurns, navigate, restoreHistoryTurn, t]);
 
   const handleInputChange = (value: string) => {
     setInput(value);
@@ -611,102 +654,113 @@ export function AgentChat() {
   };
 
   const handleSend = async () => {
-    if ((!input.trim() && attachedFiles.length === 0) || !id) return;
-
-    // Save to input history
-    const trimmed = input.trim();
-    const hist = inputHistoryRef.current;
-    if (trimmed && hist[0] !== trimmed) {
-      hist.unshift(trimmed);
-      if (hist.length > 50) hist.pop();
-    }
-    historyIdxRef.current = -1;
-    savedInputRef.current = '';
-
-    // Upload attached files now (not earlier)
-    const uploadedPaths: { name: string; path: string }[] = [];
-    if (attachedFiles.length > 0) {
-      setUploadingCount(attachedFiles.length);
-      for (const file of attachedFiles) {
-        try {
-          const result = await api.uploadFile(file);
-          uploadedPaths.push({ name: file.name, path: result.path });
-        } catch (err) {
-          addLocalMessage(`Failed to upload ${file.name}: ${err instanceof Error ? err.message : String(err)}`);
-        } finally {
-          setUploadingCount(prev => prev - 1);
-        }
-      }
-    }
-
-    if (input.startsWith('/')) {
-      // Handle commands with arguments (e.g., /compact [instructions])
-      const parts = input.trim().split(/\s+/);
-      const cmdName = parts[0];
-      const args = parts.slice(1).join(' ');
-
-      const cmd = slashCommands.find((c) => c.cmd === cmdName);
-      if (cmd) {
-        // For /compact with args, send as message to agent
-        if (cmdName === '/compact' && args) {
-          api.sendMessage(id, input.trim());
-          setInput('');
-          addStatusNotice('Compact requested. Token count will appear here when it completes.');
-          return;
-        }
-        // /btw with args — send directly as ephemeral question
-        if ((cmdName === '/btw' || cmdName === '/side') && args) {
-          setInput('');
-          sendBtwQuestion(args);
-          return;
-        }
-        handleSlashSelect(cmd.cmd);
-        return;
-      }
-    }
-
-    // Build message text with file paths prepended
-    const filePrefixes = uploadedPaths.map(f => {
-      const isImage = /\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(f.name);
-      return isImage ? `[Image: ${f.path}]` : `[File: ${f.path}]`;
-    }).join('\n');
-    const userText = input.trim();
-    const text = filePrefixes
-      ? (userText ? `${filePrefixes}\n\n${userText}` : filePrefixes)
-      : userText;
-
-    if (!text) return;
-
-    setInput('');
-    setAttachedFiles([]);
-    setInputRequired(null);
-    const queueMessageId = `client-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    const expectQueue = agentRef.current?.status === 'running';
-    if (expectQueue) {
-      setAgent(prev => prev ? {
-        ...prev,
-        queuedMessages: [
-          ...(prev.queuedMessages || []),
-          {
-            id: queueMessageId,
-            text,
-            createdAt: Date.now(),
-            interactionMode: prev.interactionMode,
-          },
-        ],
-      } : prev);
-    }
-
+    if ((!input.trim() && attachedFiles.length === 0) || !id || sendingRef.current || restoringRef.current || showHistoryPicker) return;
+    sendingRef.current = true;
+    setSending(true);
     try {
-      const result = await api.sendMessage(id, text, queueMessageId);
-      setAgent(prev => mergeSentMessage(prev, result));
-    } catch (err) {
-      setAgent(prev => prev ? {
-        ...prev,
-        queuedMessages: (prev.queuedMessages || []).filter(message => message.id !== queueMessageId),
-      } : prev);
-      setInput(text);
-      addLocalMessage(`[Error] ${String(err)}`);
+
+      // Save to input history
+      const trimmed = input.trim();
+      const hist = inputHistoryRef.current;
+      if (trimmed && hist[0] !== trimmed) {
+        hist.unshift(trimmed);
+        if (hist.length > 50) hist.pop();
+      }
+      historyIdxRef.current = -1;
+      savedInputRef.current = '';
+
+      // Upload attached files now (not earlier)
+      const uploadedPaths: { name: string; path: string }[] = [];
+      if (attachedFiles.length > 0) {
+        setUploadingCount(attachedFiles.length);
+        for (const file of attachedFiles) {
+          try {
+            const result = await api.uploadFile(file);
+            uploadedPaths.push({ name: file.name, path: result.path });
+          } catch (err) {
+            addLocalMessage(`Failed to upload ${file.name}: ${err instanceof Error ? err.message : String(err)}`);
+          } finally {
+            setUploadingCount(prev => prev - 1);
+          }
+        }
+      }
+
+      if (input.startsWith('/')) {
+        // Handle commands with arguments (e.g., /compact [instructions])
+        const parts = input.trim().split(/\s+/);
+        const cmdName = parts[0];
+        const args = parts.slice(1).join(' ');
+
+        const cmd = slashCommands.find((c) => c.cmd === cmdName);
+        if (cmd) {
+          // For /compact with args, send as message to agent
+          if (cmdName === '/compact' && args) {
+            api.sendMessage(id, input.trim());
+            setInput('');
+            addStatusNotice('Compact requested. Token count will appear here when it completes.');
+            return;
+          }
+          // /btw with args — send directly as ephemeral question
+          if ((cmdName === '/btw' || cmdName === '/side') && args) {
+            setInput('');
+            sendBtwQuestion(args);
+            return;
+          }
+          handleSlashSelect(cmd.cmd);
+          return;
+        }
+      }
+
+      // Build message text with file paths prepended
+      const filePrefixes = uploadedPaths.map(f => {
+        const isImage = /\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(f.name);
+        return isImage ? `[Image: ${f.path}]` : `[File: ${f.path}]`;
+      }).join('\n');
+      const userText = input.trim();
+      const text = filePrefixes
+        ? (userText ? `${filePrefixes}\n\n${userText}` : filePrefixes)
+        : userText;
+
+      if (!text) return;
+
+      setInput('');
+      setAttachedFiles([]);
+      setInputRequired(null);
+      const queueMessageId = retrySendRef.current?.text === text
+        ? retrySendRef.current.id : `client-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const expectQueue = agentRef.current?.status === 'running';
+      if (expectQueue) {
+        setAgent(prev => prev ? {
+          ...prev,
+          queuedMessages: [
+            ...(prev.queuedMessages || []),
+            {
+              id: queueMessageId,
+              text,
+              createdAt: Date.now(),
+              interactionMode: prev.interactionMode,
+            },
+          ],
+        } : prev);
+      }
+
+      try {
+        const result = await api.sendMessage(id, text, queueMessageId);
+        retrySendRef.current = null;
+        setAgent(prev => mergeSentMessage(prev, result));
+      } catch (err) {
+        retrySendRef.current = { text, id: queueMessageId };
+        setAgent(prev => prev ? {
+          ...prev,
+          queuedMessages: (prev.queuedMessages || []).filter(message => message.id !== queueMessageId),
+        } : prev);
+        setInput(current => current || text);
+        addLocalMessage(`[Error] ${String(err)}`);
+        void fetchAgent();
+      }
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
     }
   };
 
@@ -1497,7 +1551,7 @@ export function AgentChat() {
           >
             {'\uD83D\uDCCE'}
           </button>
-          <button className="btn chat-send-btn" onClick={handleSend}>
+          <button className="btn chat-send-btn" disabled={sending || historyRestoringIdx !== null || showHistoryPicker} onClick={handleSend}>
             {t('common.send')}
           </button>
         </div>
@@ -1505,10 +1559,12 @@ export function AgentChat() {
 
       {showHistoryPicker && (
         <HistoryPicker
-          agent={agent}
+          turns={historyTurns}
+          loading={historyLoading}
+          error={historyError}
           historyPickerIdx={historyPickerIdx}
           historyRestoringIdx={historyRestoringIdx}
-          onClose={() => setShowHistoryPicker(false)}
+          onClose={() => { if (!restoringRef.current) setShowHistoryPicker(false); }}
           onRestore={(i) => void restoreHistoryTurn(i)}
           onHover={setHistoryPickerIdx}
           t={t}

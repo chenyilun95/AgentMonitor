@@ -8,6 +8,7 @@ import type { PipelineTask } from '../models/Task.js';
 import type { GpuSnapshot } from '../models/GpuServer.js';
 
 export interface AgentDelta {
+  conversationRevision?: number;
   messages: AgentMessage[];
   status: string;
   costUsd?: number;

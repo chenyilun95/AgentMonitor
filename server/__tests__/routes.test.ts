@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -6,6 +6,7 @@ import express from 'express';
 import { AgentStore } from '../src/store/AgentStore.js';
 import type { Agent } from '../src/models/Agent.js';
 import { AgentManager } from '../src/services/AgentManager.js';
+import { AgentProcess } from '../src/services/AgentProcess.js';
 import { agentRoutes } from '../src/routes/agents.js';
 import { templateRoutes } from '../src/routes/templates.js';
 import { directoryRoutes } from '../src/routes/directories.js';
@@ -163,9 +164,34 @@ describe('Agent operator routes', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     const stuckCheckInterval = (manager as unknown as { stuckCheckInterval?: ReturnType<typeof setInterval> | null }).stuckCheckInterval;
     if (stuckCheckInterval) clearInterval(stuckCheckInterval);
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('returns structured startup errors and restores the selected message beyond the first page', async () => {
+    const agent: Agent = { id: 'recovery-route', name: 'Recovery', status: 'stopped',
+      config: { provider: 'codex', directory: tmpDir, prompt: '', flags: {} },
+      messages: Array.from({ length: 70 }, (_, i) => ({ id: `u${i}`, role: 'user', content: `request ${i}`, timestamp: i })),
+      lastActivity: 70, createdAt: 1 };
+    store.saveAgent(agent);
+    const history = await request(app, 'GET', '/api/agents/recovery-route/history');
+    expect((history.body as any).turns).toHaveLength(70);
+    const restored = await request(app, 'POST', '/api/agents/recovery-route/restore', {
+      turnIndex: 0, messageId: 'u69', restoreCode: false,
+    });
+    expect(restored.status).toBe(200);
+    expect((restored.body as any).restoredPrompt).toBe('request 69');
+    expect(agent.messages).toHaveLength(69);
+    vi.spyOn(AgentProcess.prototype, 'start').mockImplementation(() => { throw new Error('spawn E2BIG'); });
+    const failed = await request(app, 'POST', '/api/agents/recovery-route/message', { text: 'retry', queueMessageId: 'retry-id' });
+    expect(failed.status).toBe(500);
+    expect(failed.body).toEqual({ error: 'spawn E2BIG' });
+    const state = await request(app, 'GET', '/api/agents/recovery-route');
+    expect((state.body as any).status).toBe('error');
+    expect((state.body as any).restoredConversationSeed).toContain('request 68');
+    expect((state.body as any).pid).toBeUndefined();
   });
 
   it('returns logs and operator context for an agent', async () => {

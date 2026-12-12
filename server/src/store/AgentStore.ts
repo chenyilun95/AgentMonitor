@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { config } from '../config.js';
 import type { Agent } from '../models/Agent.js';
 import type { Template } from '../models/Template.js';
@@ -147,6 +147,7 @@ export class AgentStore {
   private metaConfig: AgentManagerConfig | null = null;
   private settings: ServerSettings = { ...DEFAULT_SETTINGS };
   private agentsFile: string;
+  private recoveryDirectory: string;
   private sqliteAgents: SqliteAgentRepository;
   private legacyAgentIds = new Set<string>();
   private sqliteAgentIds = new Set<string>();
@@ -162,6 +163,7 @@ export class AgentStore {
 
   constructor(dataDir?: string) {
     const dir = dataDir || config.dataDir;
+    this.recoveryDirectory = path.resolve(dir, 'conversation-recovery');
     fs.mkdirSync(dir, { recursive: true });
     this.agentsFile = path.join(dir, 'agents.json');
     this.sqliteAgents = new SqliteAgentRepository(path.join(dir, 'agents.sqlite'));
@@ -336,6 +338,19 @@ export class AgentStore {
   }
 
   // Agent methods
+  saveConversationArchive(messages: Agent['messages']): string {
+    const content = JSON.stringify({ version: 1, messages });
+    const digest = createHash('sha256').update(content).digest('hex');
+    fs.mkdirSync(this.recoveryDirectory, { recursive: true, mode: 0o700 });
+    const file = path.join(this.recoveryDirectory, `${digest}.json`);
+    if (!fs.existsSync(file)) {
+      const temporary = `${file}.${randomUUID()}.tmp`;
+      fs.writeFileSync(temporary, content, { mode: 0o600 });
+      fs.renameSync(temporary, file);
+    }
+    return file;
+  }
+
   getAgent(id: string): Agent | undefined {
     return this.agents.get(id);
   }

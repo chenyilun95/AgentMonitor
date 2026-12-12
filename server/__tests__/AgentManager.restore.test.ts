@@ -35,7 +35,7 @@ describe('AgentManager restoreConversation', () => {
     execFileSync('git', ['commit', '-m', 'initial'], { cwd: tmpDir });
   };
 
-  it('clears session, truncates JSONL, and builds conversation seed after restore', async () => {
+  it('clears session, preserves the provider transcript, and builds conversation seed after restore', async () => {
     const agent: Agent = {
       id: 'agent-1',
       name: 'Restore Test',
@@ -92,8 +92,8 @@ describe('AgentManager restoreConversation', () => {
     const truncatedJsonl = fs.readFileSync(jsonlPath, 'utf-8');
     expect(truncatedJsonl).toContain('first prompt');
     expect(truncatedJsonl).toContain('first reply');
-    expect(truncatedJsonl).not.toContain('second prompt');
-    expect(truncatedJsonl).not.toContain('second reply');
+    expect(truncatedJsonl).toContain('second prompt');
+    expect(truncatedJsonl).toContain('second reply');
   });
 
   it('seeds the next resumed prompt with restored conversation context', () => {
@@ -122,7 +122,7 @@ describe('AgentManager restoreConversation', () => {
     const saved = store.getAgent(agent.id);
     expect(saved?.config.prompt).toContain('Conversation seed text');
     expect(saved?.config.prompt).toContain('follow-up question');
-    expect(saved?.restoredConversationSeed).toBeUndefined();
+    expect(saved?.restoredConversationSeed).toBe('Conversation seed text');
     expect(saved?.config.flags.resume).toBeUndefined();
     expect(saved?.sessionId).toBeUndefined();
     expect(startProcessSpy).toHaveBeenCalledOnce();
@@ -362,6 +362,8 @@ describe('AgentManager restoreConversation', () => {
       expect.objectContaining({ id: result?.queuedMessage?.id, text: 'follow-up while busy' }),
     ]);
 
+    // Normal exit removes the old process before draining the queue.
+    (manager as any).processes.delete(agent.id);
     (manager as unknown as { startNextQueuedMessage: (agentId: string) => void }).startNextQueuedMessage(agent.id);
 
     const saved = store.getAgent(agent.id);
@@ -432,6 +434,8 @@ describe('AgentManager restoreConversation', () => {
 
     expect(sendMessage).not.toHaveBeenCalled();
     expect(stop).toHaveBeenCalledOnce();
+    // Normal exit removes the old process before draining the queue.
+    (manager as any).processes.delete(agent.id);
     (manager as unknown as { startNextQueuedMessage: (agentId: string) => void }).startNextQueuedMessage(agent.id);
     expect(startProcessSpy).toHaveBeenCalledOnce();
     expect(store.getAgent(agent.id)?.config.prompt).toBe('continue after interrupt');
@@ -525,7 +529,10 @@ describe('AgentManager restoreConversation', () => {
         flags: {},
       },
       worktreePath: tmpDir,
-      messages: [],
+      messages: [
+        { id: 'u1', role: 'user', content: 'first', timestamp: 1 },
+        { id: 'u2', role: 'user', content: 'second', timestamp: 2 },
+      ],
       lastActivity: 1,
       createdAt: 1,
       codeSnapshots: [

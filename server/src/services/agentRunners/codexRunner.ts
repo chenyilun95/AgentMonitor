@@ -41,15 +41,15 @@ export const codexRunner: AgentRunner = {
     } else {
       args.push('--');
     }
-    args.push(shellEscape(opts.prompt));
+    // Keep arbitrary-sized conversation history out of argv (Linux limits a
+    // single argument to 128 KiB, even when ARG_MAX is much larger).
+    args.push('-');
 
     return { bin: config.codexBin, args };
   },
 
-  handleStartInput(stdin) {
-    // Codex treats piped stdin as additional prompt input and waits for EOF.
-    // The prompt is passed via argv, so close stdin immediately.
-    if (stdin?.writable) stdin.end();
+  handleStartInput(stdin, opts) {
+    if (stdin?.writable) stdin.end(opts.prompt);
   },
 
   formatUserMessage() {

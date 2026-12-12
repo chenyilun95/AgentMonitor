@@ -5,6 +5,10 @@ export function mergeSentMessage(
   result: { agent: AgentClientView; queuedMessage?: AgentQueuedMessage },
 ): AgentClientView {
   if (!current || current.id !== result.agent.id) return result.agent;
+  const currentRevision = current.conversationRevision || 0;
+  const responseRevision = result.agent.conversationRevision || 0;
+  if (responseRevision < currentRevision) return current;
+  if (responseRevision > currentRevision) return result.agent;
 
   // HTTP responses and socket deltas can arrive in either order. Retain the
   // messages already streamed while also filling any gaps from the response.

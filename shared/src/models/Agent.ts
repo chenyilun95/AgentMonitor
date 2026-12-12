@@ -109,6 +109,8 @@ export interface Agent {
   repositoryRoot?: string;
   projectKey?: string;
   messages: AgentMessage[];
+  /** Changes when history is replaced, so delayed responses cannot undo a rewind. */
+  conversationRevision?: number;
   queuedMessages?: AgentQueuedMessage[];
   queuePaused?: boolean;
   pendingIntegrationCleanup?: boolean;
@@ -127,6 +129,8 @@ export interface Agent {
   originalPrompt?: string;
   source?: 'monitor' | 'external';
   restoredConversationSeed?: string;
+  /** First user turn whose delivery/completion has not yet been confirmed. */
+  pendingTurnMessageId?: string;
   codeSnapshots?: Array<{ beforeTurnIndex: number; commit: string; ref?: string }>;
   labels?: Record<string, string>;
   structuredOutput?: unknown;

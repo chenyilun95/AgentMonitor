@@ -184,8 +184,6 @@ export class AgentProcess extends EventEmitter {
 
     this._pid = this.process.pid;
 
-    this.runner.handleStartInput(this.process.stdin, opts);
-
     this.process.stdout?.on('data', (data: Buffer) => {
       this.buffer += data.toString();
       this.processBuffer();
@@ -233,6 +231,12 @@ export class AgentProcess extends EventEmitter {
     this.process.on('error', (err) => {
       this.emit('error', err);
     });
+    // Install listeners before writing: a CLI that exits during a large stdin
+    // write can produce EPIPE rather than a ChildProcess error.
+    this.process.stdin?.on('error', (err) => {
+      this.emit('error', err);
+    });
+    this.runner.handleStartInput(this.process.stdin, opts);
   }
 
   private buildCommand(opts: ProcessStartOpts): { bin: string; args: string[] } {
@@ -313,6 +317,7 @@ export class AgentProcess extends EventEmitter {
         if (exitWaitTimer) clearTimeout(exitWaitTimer);
         resolve();
       };
+      child.once('exit', finish);
       child.once('close', finish);
       try {
         process.kill(-pid, 'SIGTERM');

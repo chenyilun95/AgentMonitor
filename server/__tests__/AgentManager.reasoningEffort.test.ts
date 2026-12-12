@@ -133,7 +133,7 @@ describe('reasoning effort support', () => {
     expect(args).not.toContain('--sandbox');
   });
 
-  it('treats dash-prefixed fresh Codex prompts as positional input', () => {
+  it('reads fresh Codex prompts from stdin so dash prefixes cannot become flags', () => {
     const proc = new AgentProcess();
     const buildCodexCommand = (proc as unknown as {
       buildCodexCommand: (opts: {
@@ -150,10 +150,10 @@ describe('reasoning effort support', () => {
     });
 
     expect(args[args.length - 2]).toBe('--');
-    expect(args[args.length - 1]).toBe('\'--help\'');
+    expect(args[args.length - 1]).toBe('-');
   });
 
-  it('treats dash-prefixed resumed Codex prompts as positional input', () => {
+  it('reads resumed Codex prompts from stdin so dash prefixes cannot become flags', () => {
     const proc = new AgentProcess();
     const buildCodexCommand = (proc as unknown as {
       buildCodexCommand: (opts: {
@@ -175,7 +175,7 @@ describe('reasoning effort support', () => {
     const separatorIndex = args.indexOf('--');
     expect(separatorIndex).toBeGreaterThan(2);
     expect(args[separatorIndex + 1]).toBe(`'${sessionId}'`);
-    expect(args[separatorIndex + 2]).toBe('\'--status\'');
+    expect(args[separatorIndex + 2]).toBe('-');
   });
 
   it('passes supported reasoning effort to Claude via --effort', () => {

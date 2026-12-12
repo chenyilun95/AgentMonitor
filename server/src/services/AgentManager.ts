@@ -1,7 +1,7 @@
 import { v4 as uuid } from 'uuid';
 import { EventEmitter } from 'events';
 import { execFileSync, execSync } from 'child_process';
-import { readFileSync, readdirSync, existsSync, mkdirSync, writeFileSync, statSync, unlinkSync, copyFileSync } from 'fs';
+import { readFileSync, readdirSync, existsSync, mkdirSync, writeFileSync, statSync, unlinkSync } from 'fs';
 import path, { basename } from 'path';
 import os from 'os';
 import type { Agent, AgentConfig, AgentInteractionMode, AgentLogEntry, AgentMessage, AgentMessageAttachment, AgentQueuedMessage, AgentStatus, AgentWorkspaceMode, PendingQuestionItem, PendingQuestionOption, ReasoningEffort } from '../models/Agent.js';
@@ -107,6 +107,7 @@ export declare interface AgentManager {
 
 export class AgentManager extends EventEmitter {
   private processes: Map<string, AgentProcess> = new Map();
+  private restoringAgents = new Set<string>();
   private store: AgentStore;
   private worktreeManager: WorktreeManager;
   private emailNotifier: EmailNotifier;
@@ -239,6 +240,7 @@ export class AgentManager extends EventEmitter {
    */
   private reconcileOrphanedRunning(): void {
     for (const agent of this.store.getAllAgents()) {
+      if (this.restoringAgents.has(agent.id)) continue;
       if (agent.status !== 'running') continue;
       const proc = this.processes.get(agent.id);
       if (proc && proc.isRunning) continue; // genuinely running a task
@@ -527,10 +529,14 @@ export class AgentManager extends EventEmitter {
         directory: executionDirectory,
         workspaceMode: agent.workspaceMode,
         model: processModel,
+        sessionId: agent.config.flags.resume,
+        promptBytes: Buffer.byteLength(processPrompt),
+        conversationRevision: agent.conversationRevision || 0,
       },
     });
 
     proc.on('message', (msg: StreamMessage) => {
+      if (this.processes.get(agent.id) !== proc) return;
       this.appendAgentLog(agent.id, {
         level: 'debug',
         source: 'stdout',
@@ -541,12 +547,14 @@ export class AgentManager extends EventEmitter {
     });
 
     proc.on('terminal', (chunk: { stream: string; data: string }) => {
+      if (this.processes.get(agent.id) !== proc) return;
       // stderr is persisted by the dedicated event below. The terminal event is
       // only for live streaming; storing both used to duplicate every error.
       this.emit('agent:terminal', agent.id, chunk);
     });
 
     proc.on('raw', (text: string) => {
+      if (this.processes.get(agent.id) !== proc) return;
       this.appendAgentLog(agent.id, {
         level: 'debug',
         source: 'stdout',
@@ -556,6 +564,7 @@ export class AgentManager extends EventEmitter {
     });
 
     proc.on('stderr', (text: string) => {
+      if (this.processes.get(agent.id) !== proc) return;
       const disposition = agent.config.provider === 'codex'
         ? classifyCodexStderr(text)
         : 'error';
@@ -666,7 +675,14 @@ export class AgentManager extends EventEmitter {
       this.startNextQueuedMessage(agent.id);
     });
 
-    proc.on('error', (err: Error) => {
+    const failProcess = (err: Error) => {
+      if (this.processes.get(agent.id) !== proc) return;
+      this.processes.delete(agent.id);
+      this.pendingUserMessage.delete(agent.id);
+      this.completedTurns.delete(agent.id);
+      this.pendingAutoCompact.delete(agent.id);
+      this.lastStreamError.delete(agent.id);
+      void proc.stop();
       console.error(`[Agent ${agent.id}] process error:`, err);
       this.appendAgentLog(agent.id, {
         level: 'error',
@@ -676,38 +692,47 @@ export class AgentManager extends EventEmitter {
       });
       const a = this.store.getAgent(agent.id);
       if (a) {
+        a.pid = undefined;
+        a.queuePaused = !!a.queuedMessages?.length;
         a.runOutcome = 'failed';
         a.messages.push({
           id: uuid(),
           role: 'system',
-          content: `Process error: ${err.message}`,
+          content: `Process error: ${err.message}. Conversation history is preserved; retry your message.`,
           timestamp: Date.now(),
         });
         this.store.saveAgent(a);
       }
       this.updateAgentStatus(agent.id, 'error');
-    });
+    };
+    proc.on('error', failProcess);
 
-    proc.start({
-      provider: agent.config.provider,
-      directory: executionDirectory,
-      prompt: processPrompt,
-      dangerouslySkipPermissions: agent.config.flags.dangerouslySkipPermissions,
-      resume: agent.config.flags.resume,
-      model: processModel,
-      fullAuto: agent.config.flags.fullAuto,
-      askForApprovalNever: agent.config.flags.askForApprovalNever,
-      sandboxDangerFullAccess: agent.config.flags.sandboxDangerFullAccess,
-      chrome: agent.config.flags.chrome,
-      permissionMode: agent.config.flags.permissionMode,
-      maxBudgetUsd: agent.config.flags.maxBudgetUsd,
-      allowedTools: agent.config.flags.allowedTools,
-      disallowedTools: agent.config.flags.disallowedTools,
-      addDirs: agent.config.flags.addDirs,
-      mcpConfig: agent.config.flags.mcpConfig,
-      reasoningEffort: agent.config.flags.reasoningEffort,
-    });
+    try {
+      proc.start({
+        provider: agent.config.provider,
+        directory: executionDirectory,
+        prompt: processPrompt,
+        dangerouslySkipPermissions: agent.config.flags.dangerouslySkipPermissions,
+        resume: agent.config.flags.resume,
+        model: processModel,
+        fullAuto: agent.config.flags.fullAuto,
+        askForApprovalNever: agent.config.flags.askForApprovalNever,
+        sandboxDangerFullAccess: agent.config.flags.sandboxDangerFullAccess,
+        chrome: agent.config.flags.chrome,
+        permissionMode: agent.config.flags.permissionMode,
+        maxBudgetUsd: agent.config.flags.maxBudgetUsd,
+        allowedTools: agent.config.flags.allowedTools,
+        disallowedTools: agent.config.flags.disallowedTools,
+        addDirs: agent.config.flags.addDirs,
+        mcpConfig: agent.config.flags.mcpConfig,
+        reasoningEffort: agent.config.flags.reasoningEffort,
+      });
+    } catch (err) {
+      failProcess(err instanceof Error ? err : new Error(String(err)));
+      throw err;
+    }
 
+    if (this.processes.get(agent.id) !== proc) return;
     agent.pid = proc.pid;
     this.store.saveAgent(agent);
   }
@@ -944,6 +969,7 @@ export class AgentManager extends EventEmitter {
   private emitMessageDelta(agent: Agent, newMessages: AgentMessage[]): void {
     if (newMessages.length > 0) {
       this.emit('agent:delta', agent.id, {
+        conversationRevision: agent.conversationRevision,
         messages: newMessages,
         status: agent.status,
         costUsd: agent.costUsd,
@@ -1318,6 +1344,7 @@ export class AgentManager extends EventEmitter {
         }
 
         agent.runOutcome = 'succeeded';
+        this.commitConversationRecovery(agent);
         this.addCompactTokenNotice(agent);
         this.updateAgentStatus(agent.id, 'stopped');
       }
@@ -1497,6 +1524,7 @@ export class AgentManager extends EventEmitter {
 
     if (msg.type === 'turn.completed') {
       this.completedTurns.add(agent.id);
+      this.commitConversationRecovery(agent);
       if (msg.usage) {
         agent.tokenUsage = {
           input: (agent.tokenUsage?.input || 0) + (msg.usage.input_tokens || 0),
@@ -1921,8 +1949,19 @@ export class AgentManager extends EventEmitter {
   }
 
   sendMessage(agentId: string, text: string, queueMessageId?: string): { disposition: 'started' | 'queued'; queuedMessage?: AgentQueuedMessage } | undefined {
+    this.assertNotRestoring(agentId);
     const agent = this.store.getAgent(agentId);
     if (!agent) return undefined;
+    if (queueMessageId) {
+      const queuedMessage = agent.queuedMessages?.find(message => message.id === queueMessageId);
+      if (queuedMessage) return { disposition: 'queued', queuedMessage };
+      // Repeated HTTP requests must not execute the same turn twice. A failed
+      // start remains retryable using its original ID.
+      if (agent.messages.some(message => message.id === queueMessageId)
+        && (agent.status !== 'error' || this.processes.has(agentId))) {
+        return { disposition: 'started' };
+      }
+    }
     const processText = this.wrapPlanModeMessage(agent, text);
 
     let proc = this.processes.get(agentId);
@@ -2101,12 +2140,7 @@ export class AgentManager extends EventEmitter {
   }
 
   private addUserMessageToHistory(agent: Agent, text: string, messageId?: string): void {
-    if (agent.preRestoreSnapshot) {
-      if (agent.preRestoreSnapshot.jsonlBackupPath) {
-        try { unlinkSync(agent.preRestoreSnapshot.jsonlBackupPath); } catch { /* ok */ }
-      }
-      delete agent.preRestoreSnapshot;
-    }
+    if (messageId && agent.messages.some(message => message.id === messageId)) return;
     agent.runOutcome = undefined;
     const turnIndex = agent.messages.filter(m => m.role === 'user').length;
     this.takeCodeSnapshot(agent, turnIndex);
@@ -2125,10 +2159,20 @@ export class AgentManager extends EventEmitter {
     });
     agent.lastActivity = Date.now();
     this.store.saveAgent(agent);
-    // Dashboard snapshots omit full history. Publish the user turn through the
-    // same stream as model output, before the process can start responding.
     this.emitMessageDelta(agent, [message]);
     this.emit('agent:update', agent.id, agent);
+  }
+
+  private commitConversationRecovery(agent: Agent): void {
+    delete agent.restoredConversationSeed;
+    delete agent.pendingTurnMessageId;
+    if (agent.preRestoreSnapshot) {
+      if (agent.preRestoreSnapshot.jsonlBackupPath) {
+        try { unlinkSync(agent.preRestoreSnapshot.jsonlBackupPath); } catch { /* ok */ }
+      }
+      delete agent.preRestoreSnapshot;
+    }
+    this.store.saveAgent(agent);
   }
 
   private enqueueUserMessage(agent: Agent, text: string, messageId?: string): AgentQueuedMessage {
@@ -2144,7 +2188,8 @@ export class AgentManager extends EventEmitter {
 
   private startNextQueuedMessage(agentId: string): void {
     const agent = this.store.getAgent(agentId);
-    if (!agent || agent.queuePaused || !agent.queuedMessages?.length) return;
+    if (!agent || this.restoringAgents.has(agentId) || this.processes.has(agentId)
+      || agent.queuePaused || !agent.queuedMessages?.length) return;
 
     if (agent.status === 'error') {
       const count = (this.queueErrorCount.get(agentId) || 0) + 1;
@@ -2177,7 +2222,14 @@ export class AgentManager extends EventEmitter {
     const processText = next.interactionMode === 'plan'
       ? `${PLAN_MODE_INSTRUCTIONS}\n\nUser request:\n${next.text}`
       : next.text;
-    this.resumeAgent(agent, processText);
+    try {
+      this.resumeAgent(agent, processText);
+    } catch {
+      // startProcess recorded the failure and preserved recovery state. Do not
+      // throw from an exit callback or silently consume the remaining queue.
+      agent.queuePaused = !!agent.queuedMessages?.length;
+      this.store.saveAgent(agent);
+    }
   }
 
   cancelQueuedMessage(agentId: string, messageId: string): Agent | undefined {
@@ -2213,12 +2265,26 @@ export class AgentManager extends EventEmitter {
 
   private resumeAgent(agent: Agent, newPrompt: string): void {
     console.log(`[AgentManager] Resuming agent ${agent.id} (session: ${agent.sessionId || 'none'})`);
+    const lastUserIndex = agent.messages.map(message => message.role).lastIndexOf('user');
+    const pendingIndex = agent.messages.findIndex(message => message.id === agent.pendingTurnMessageId);
+    if ((agent.sessionId || agent.config.flags.resume) && pendingIndex >= 0 && pendingIndex < lastUserIndex) {
+      const unfinished = agent.messages.slice(pendingIndex, lastUserIndex)
+        .filter(message => message.role === 'user').map(message => message.content).join('\n\n');
+      newPrompt = `Earlier unfinished user requests (for context; follow the latest instruction):\n\n${unfinished}\n\nLatest message:\n${newPrompt}`;
+    }
+    agent.pendingTurnMessageId ||= agent.messages[lastUserIndex]?.id;
+    agent.runOutcome = undefined;
 
-    // If a restored conversation seed exists, prepend it so the fresh session
-    // has prior context. One-time use — clear after injection.
-    if (agent.restoredConversationSeed) {
-      newPrompt = `Here is the previous conversation context:\n\n${agent.restoredConversationSeed}\n\n---\n\nNow continue with this new message:\n\n${newPrompt}`;
-      delete agent.restoredConversationSeed;
+    // Preserve recovery material until the provider completes a turn. Rebuild
+    // from retained messages so a failed request followed by "continue" also
+    // carries the failed request. Native resume already contains its history.
+    if (!agent.sessionId && !agent.config.flags.resume) {
+      const history = agent.messages.slice(0, Math.max(0, lastUserIndex));
+      const seed = history.length ? this.buildConversationSeed(history) : agent.restoredConversationSeed;
+      if (seed) {
+        agent.restoredConversationSeed = seed;
+        newPrompt = `Here is the previous conversation context:\n\n${seed}\n\n---\n\nNow continue with this new message:\n\n${newPrompt}`;
+      }
     }
 
     // Update the prompt to the new one
@@ -2272,6 +2338,7 @@ export class AgentManager extends EventEmitter {
   }
 
   newConversation(agentId: string): Agent | undefined {
+    this.assertNotRestoring(agentId);
     const agent = this.store.getAgent(agentId);
     if (!agent) return undefined;
 
@@ -2285,6 +2352,7 @@ export class AgentManager extends EventEmitter {
     agent.queuedMessages = [];
     agent.queuePaused = false;
     agent.messages = [];
+    agent.conversationRevision = (agent.conversationRevision || 0) + 1;
     agent.status = 'stopped';
     agent.runOutcome = 'canceled';
     agent.pid = undefined;
@@ -2295,6 +2363,7 @@ export class AgentManager extends EventEmitter {
     agent.contextWindow = undefined;
     agent.structuredOutput = undefined;
     agent.restoredConversationSeed = undefined;
+    this.commitConversationRecovery(agent);
     this.releaseCodeSnapshots(agent);
     agent.pendingPlan = undefined;
     agent.lastActivity = Date.now();
@@ -2330,44 +2399,49 @@ export class AgentManager extends EventEmitter {
   }
 
   async stopAgent(agentId: string): Promise<void> {
-    const agent = this.store.getAgent(agentId);
-    const proc = this.processes.get(agentId);
-    if (agent) {
-      agent.runOutcome = 'canceled';
-      agent.queuedMessages = [];
-      agent.queuePaused = false;
-      this.store.saveAgent(agent);
-    }
+    this.assertNotRestoring(agentId);
+    this.restoringAgents.add(agentId);
+    try {
+      const agent = this.store.getAgent(agentId);
+      const proc = this.processes.get(agentId);
+      if (agent) {
+        agent.runOutcome = 'canceled';
+        delete agent.pendingTurnMessageId;
+        agent.queuedMessages = [];
+        agent.queuePaused = false;
+        this.store.saveAgent(agent);
+      }
 
-    // Send /compact before stopping if session is large
-    if (proc && agent?.sessionId) {
-      const sessionPath = agent.config.provider === 'claude'
-        ? this.findSessionJsonlPath(agent.sessionId)
-        : this.findCodexSessionPath(agent.sessionId);
+      // Send /compact before stopping if session is large
+      if (proc && agent?.sessionId && agent.config.provider === 'claude') {
+        const sessionPath = this.findSessionJsonlPath(agent.sessionId);
 
-      if (sessionPath) {
-        try {
-          const stats = statSync(sessionPath);
-          const sizeMB = stats.size / (1024 * 1024);
-          if (sizeMB > 1) {
-            console.log(`[AgentManager] ${agent.config.provider} session ${agent.sessionId} is ${sizeMB.toFixed(2)}MB, sending /compact`);
-            proc.sendMessage('/compact');
-            await new Promise(resolve => setTimeout(resolve, 2000));
+        if (sessionPath) {
+          try {
+            const stats = statSync(sessionPath);
+            const sizeMB = stats.size / (1024 * 1024);
+            if (sizeMB > 1) {
+              console.log(`[AgentManager] ${agent.config.provider} session ${agent.sessionId} is ${sizeMB.toFixed(2)}MB, sending /compact`);
+              proc.sendMessage('/compact');
+              await new Promise(resolve => setTimeout(resolve, 2000));
+            }
+          } catch (err) {
+            console.warn(`[AgentManager] Failed to check ${agent.config.provider} session size:`, err);
           }
-        } catch (err) {
-          console.warn(`[AgentManager] Failed to check ${agent.config.provider} session size:`, err);
         }
       }
-    }
 
-    if (proc) {
-      await proc.stop();
-      if (this.processes.get(agentId) === proc) {
-        this.processes.delete(agentId);
+      if (proc) {
+        await proc.stop();
+        if (this.processes.get(agentId) === proc) {
+          this.processes.delete(agentId);
+        }
       }
+      if (agent) agent.pid = undefined;
+      this.updateAgentStatus(agentId, 'stopped');
+    } finally {
+      this.restoringAgents.delete(agentId);
     }
-    if (agent) agent.pid = undefined;
-    this.updateAgentStatus(agentId, 'stopped');
   }
 
   async deleteAgent(agentId: string, opts: DeleteAgentOptions = {}): Promise<void> {
@@ -2636,152 +2710,178 @@ export class AgentManager extends EventEmitter {
 
   /**
    * Restore the agent's conversation to the state just BEFORE turn `turnIndex`.
-   * Like local Claude CLI: truncates to before the selected user message,
+   * Retains messages before the selected user message without editing the provider transcript,
    * returns that message's text so the client can pre-fill the input box.
    * Does NOT auto-restart — the user edits the prompt and sends manually.
    */
-  async restoreConversation(agentId: string, turnIndex: number, restoreCode: boolean, restoreConv = true): Promise<RestoreConversationResult> {
+  async restoreConversation(agentId: string, turnIndex: number, restoreCode: boolean, restoreConv = true, messageId?: string): Promise<RestoreConversationResult> {
     const agent = this.store.getAgent(agentId);
     if (!agent) throw new Error(`Agent ${agentId} not found`);
-    let warning: string | undefined;
-    if (agent) {
-      agent.queuedMessages = [];
-      agent.queuePaused = false;
+    this.assertNotRestoring(agentId);
+    const sourceMessages = this.getRestoreMessages(agent);
+    const sourceSessionId = sourceMessages === agent.messages ? agent.sessionId : agent.preRestoreSnapshot?.sessionId;
+    const userTurns = sourceMessages.filter(message => message.role === 'user');
+    if (messageId !== undefined) turnIndex = userTurns.findIndex(message => message.id === messageId);
+    if (!Number.isInteger(turnIndex) || turnIndex < 0 || turnIndex >= userTurns.length) {
+      throw new Error('The selected conversation turn no longer exists. Refresh history and try again.');
     }
-
-    // Stop the running process first
-    const proc = this.processes.get(agentId);
-    if (proc) {
-      proc.stop();
-      this.processes.delete(agentId);
-    }
-
-    // Save pre-restore snapshot on first restore so user can re-select later turns
-    const sourceMessages = agent.preRestoreSnapshot?.messages ?? agent.messages;
-    const sourceSessionId = agent.preRestoreSnapshot?.sessionId ?? agent.sessionId;
-
-    if (!agent.preRestoreSnapshot) {
-      let jsonlBackupPath: string | undefined;
-      if (agent.sessionId && agent.config.provider === 'claude') {
-        const jsonlPath = this.findSessionJsonlPath(agent.sessionId);
-        if (jsonlPath) {
-          try {
-            const backupPath = jsonlPath + '.pre-restore';
-            copyFileSync(jsonlPath, backupPath);
-            jsonlBackupPath = backupPath;
-          } catch { /* best effort */ }
-        }
+    this.restoringAgents.add(agentId);
+    try {
+      let warning: string | undefined;
+      if (agent) {
+        agent.queuedMessages = [];
+        agent.queuePaused = false;
       }
-      agent.preRestoreSnapshot = {
-        messages: [...agent.messages],
-        sessionId: agent.sessionId,
-        jsonlBackupPath,
-      };
-    }
 
-    // Find the user message text from the full (pre-restore) source
-    let restoredPrompt = '';
-    let userMsgCount = 0;
-    for (const msg of sourceMessages) {
-      if (msg.role === 'user') {
-        if (userMsgCount === turnIndex) {
-          restoredPrompt = msg.content;
-          break;
-        }
-        userMsgCount++;
+      // Stop the running process first
+      const proc = this.processes.get(agentId);
+      if (proc) {
+        this.processes.delete(agentId);
+        await proc.stop();
       }
-    }
 
-    // Truncate Claude's JSONL session file from the backup (not the already-truncated file)
-    if (restoreConv && sourceSessionId && agent.config.provider === 'claude') {
-      const jsonlPath = this.findSessionJsonlPath(sourceSessionId);
-      if (jsonlPath) {
-        try {
-          // Restore from backup first if available
-          const backupPath = agent.preRestoreSnapshot?.jsonlBackupPath;
-          if (backupPath) {
-            try { copyFileSync(backupPath, jsonlPath); } catch { /* backup may not exist */ }
-          }
-          const content = readFileSync(jsonlPath, 'utf-8');
-          const lines = content.split('\n').filter(l => l.trim() !== '');
-          let userCount = 0;
-          let cutLine = lines.length;
-          for (let i = 0; i < lines.length; i++) {
-            try {
-              const parsed = JSON.parse(lines[i]);
-              if (parsed.type === 'user') {
-                if (userCount === turnIndex) {
-                  cutLine = i;
-                  break;
-                }
-                userCount++;
-              }
-            } catch { /* skip malformed */ }
-          }
-          const truncated = lines.slice(0, cutLine).join('\n') + '\n';
-          writeFileSync(jsonlPath, truncated, 'utf-8');
-          console.log(`[AgentManager] Truncated JSONL to line ${cutLine} (before turn ${turnIndex})`);
-        } catch (err) {
-          console.warn('[AgentManager] JSONL truncation error:', err);
-          warning = 'Conversation history was restored in AgentMonitor, but the provider session file could not be truncated.';
-        }
+      // Save pre-restore snapshot on first restore so user can re-select later turns
+      if (!agent.preRestoreSnapshot) {
+        agent.preRestoreSnapshot = {
+          messages: [...agent.messages],
+          sessionId: agent.sessionId,
+        };
       }
-    }
 
-    // Truncate messages from the full source list
-    if (restoreConv) {
-      userMsgCount = 0;
-      let keepUntil = sourceMessages.length;
-      for (let i = 0; i < sourceMessages.length; i++) {
-        if (sourceMessages[i].role === 'user') {
+      // Find the user message text from the full (pre-restore) source
+      let restoredPrompt = '';
+      let userMsgCount = 0;
+      for (const msg of sourceMessages) {
+        if (msg.role === 'user') {
           if (userMsgCount === turnIndex) {
-            keepUntil = i;
+            restoredPrompt = msg.content;
             break;
           }
           userMsgCount++;
         }
       }
-      agent.messages = sourceMessages.slice(0, keepUntil);
-    }
 
-    // Optionally restore git worktree to the snapshot before this turn
-    let restoredCode = false;
-    if (restoreCode) {
-      if (agent.worktreePath) {
-        const codeResult = this.restoreAgentCode(agent, turnIndex);
-        restoredCode = codeResult?.restored ?? false;
-        warning = codeResult?.warning || warning;
-      } else {
-        warning = 'No worktree is attached to this agent, so only the conversation was restored.';
+      // A rewind starts a fresh provider session with retained context. Keep
+      // the original provider transcript intact for recovery and audit.
+      // Truncate messages from the full source list
+      if (restoreConv) {
+        delete agent.pendingTurnMessageId;
+        userMsgCount = 0;
+        let keepUntil = sourceMessages.length;
+        for (let i = 0; i < sourceMessages.length; i++) {
+          if (sourceMessages[i].role === 'user') {
+            if (userMsgCount === turnIndex) {
+              keepUntil = i;
+              break;
+            }
+            userMsgCount++;
+          }
+        }
+        agent.messages = sourceMessages.slice(0, keepUntil);
       }
-    }
 
-    if (restoreConv) {
-      if (agent.messages.length > 0) {
-        agent.restoredConversationSeed = agent.messages
-          .map(m => `[${m.role}]: ${m.content}`)
-          .join('\n\n');
+      // Optionally restore git worktree to the snapshot before this turn
+      let restoredCode = false;
+      if (restoreCode) {
+        if (agent.worktreePath) {
+          const codeResult = this.restoreAgentCode(agent, turnIndex);
+          restoredCode = codeResult?.restored ?? false;
+          warning = codeResult?.warning || warning;
+        } else {
+          warning = 'No worktree is attached to this agent, so only the conversation was restored.';
+        }
       }
-      agent.sessionId = undefined;
-      delete agent.config.flags.resume;
-    } else if (agent.sessionId && agent.config.provider === 'claude') {
-      agent.config.flags.resume = agent.sessionId;
-    }
-    agent.interactionMode = 'default';
-    delete agent.pendingPlan;
-    delete agent.pendingQuestion;
-    agent.status = 'stopped';
-    agent.lastActivity = Date.now();
-    this.store.saveAgent(agent);
-    this.emit('agent:status', agentId, 'stopped');
-    this.emit('agent:update', agentId, agent);
 
-    return {
-      restoredPrompt,
-      restoredCode,
-      restoredConversation: restoreConv,
-      warning,
+      if (restoreConv) {
+        agent.restoredConversationSeed = agent.messages.length
+          ? this.buildConversationSeed(agent.messages) : undefined;
+        agent.conversationRevision = (agent.conversationRevision || 0) + 1;
+        agent.sessionId = undefined;
+        delete agent.config.flags.resume;
+      } else if (agent.sessionId && agent.config.provider === 'claude') {
+        agent.config.flags.resume = agent.sessionId;
+      }
+      agent.interactionMode = 'default';
+      delete agent.pendingPlan;
+      delete agent.pendingQuestion;
+      agent.status = 'stopped';
+      agent.pid = undefined;
+      agent.runOutcome = 'interrupted';
+      this.pendingUserMessage.delete(agentId);
+      this.completedTurns.delete(agentId);
+      this.lastStreamError.delete(agentId);
+      this.pendingAutoCompact.delete(agentId);
+      this.appendAgentLog(agentId, {
+        level: 'info', source: 'operator', message: 'Restored conversation history',
+        payload: { turnIndex, messageId: userTurns[turnIndex].id, restoreConv, restoreCode,
+          previousSessionId: sourceSessionId, seedBytes: Buffer.byteLength(agent.restoredConversationSeed || '') },
+      });
+      agent.lastActivity = Date.now();
+      this.store.saveAgent(agent);
+      this.emit('agent:status', agentId, 'stopped');
+      this.emit('agent:update', agentId, agent);
+
+      return {
+        restoredPrompt,
+        restoredCode,
+        restoredConversation: restoreConv,
+        warning,
+      };
+    } finally {
+      this.restoringAgents.delete(agentId);
+    }
+  }
+
+  private assertNotRestoring(agentId: string): void {
+    if (this.restoringAgents.has(agentId)) throw new Error('Conversation stop or restore is in progress. Please retry when it finishes.');
+  }
+
+  getConversationTurns(agentId: string) {
+    const agent = this.store.getAgent(agentId);
+    if (!agent) return undefined;
+    return this.getRestoreMessages(agent)
+      .filter(message => message.role === 'user')
+      .map(({ id, content, timestamp }) => ({ id, content, timestamp }));
+  }
+
+  private getRestoreMessages(agent: Agent): AgentMessage[] {
+    // Keep the backup until completion, but once a revised turn has been sent
+    // the picker must address that current branch, including failed sends.
+    return agent.pendingTurnMessageId && agent.messages.some(message => message.id === agent.pendingTurnMessageId)
+      ? agent.messages : agent.preRestoreSnapshot?.messages ?? agent.messages;
+  }
+
+  private buildConversationSeed(messages: AgentMessage[]): string {
+    const render = (message: AgentMessage) => [
+      `[${message.role}]: ${message.content}`,
+      message.toolResult ? `[tool result]: ${message.toolResult}` : '',
+      ...(message.attachments || []).map(attachment => `[${attachment.type}]: ${attachment.source}`),
+    ].filter(Boolean).join('\n');
+    const full = messages.map(render).join('\n\n');
+    const budget = 192 * 1024;
+    if (Buffer.byteLength(full) <= budget) return full;
+
+    // Very long tool output must not turn an argv fix into a model context
+    // overflow. Preserve the exact history on disk and give the provider a
+    // bounded excerpt with an explicit route to the omitted material.
+    const archive = this.store.saveConversationArchive(messages);
+    const clip = (text: string, bytes: number) => {
+      const buffer = Buffer.from(text);
+      return buffer.length <= bytes ? text
+        : buffer.subarray(0, Math.max(0, bytes - 80)).toString('utf8').replace(/\uFFFD$/, '')
+          + '\n[Excerpt truncated; full text is in the conversation archive.]';
     };
+    const prefix = `Full retained conversation, including tool results and attachments: ${archive}\n`
+      + 'The excerpt below omits older messages and long outputs. Read the archive when earlier context is needed; follow the latest user request.\n\n'
+      + `Original request:\n${clip(messages.find(message => message.role === 'user')?.content || '', 8192)}\n\nRecent history:\n`;
+    let remaining = budget - Buffer.byteLength(prefix) - 1024;
+    const recent: string[] = [];
+    for (let i = messages.length - 1; i >= 0 && remaining > 128; i--) {
+      const text = clip(render(messages[i]), Math.min(remaining, messages[i].role === 'tool' ? 4096 : remaining));
+      recent.unshift(text);
+      remaining -= Buffer.byteLength(text) + 2;
+    }
+    return prefix + recent.join('\n\n');
   }
 
   private takeCodeSnapshot(agent: Agent, beforeTurnIndex: number): void {
