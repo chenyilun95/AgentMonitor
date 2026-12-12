@@ -17,10 +17,15 @@
 - Prevent overlapping sends and rewinds, deduplicate repeated send requests,
   preserve newer drafts after a failed send, and ignore stale process events and
   history responses from earlier conversation revisions.
+- Isolate messages and drafts when switching agent routes, retain global turn
+  offsets across pagination, and accept both existing history revision fields
+  when upgrading.
+- Restrict Wiki page and asset reads to their configured directories, including
+  symlink targets and paths with similar directory prefixes.
 
 ### Validation
 
-- All 480 tests pass: shared 31, server 288, and client 161. Production builds
+- All 503 tests pass: shared 31, server 296, and client 176. Production builds
   and TypeScript checks also passed.
 - Regression coverage for process startup failures, recovery and retries,
   history selection, conversation revisions, and message merging.

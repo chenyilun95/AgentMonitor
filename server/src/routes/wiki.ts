@@ -23,6 +23,19 @@ function writePublicPages(wikiDir: string, pages: string[]): void {
   fs.writeFileSync(getPublicPagesPath(wikiDir), JSON.stringify(pages, null, 2), 'utf-8');
 }
 
+function isWithinDirectory(directory: string, filePath: string): boolean {
+  const relative = path.relative(directory, filePath);
+  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
+function resolveContainedPath(directory: string, requestedPath: string): string | undefined {
+  const filePath = path.resolve(directory, requestedPath);
+  if (!isWithinDirectory(path.resolve(directory), filePath)) return undefined;
+  if (!fs.existsSync(filePath)) return filePath;
+  const realPath = fs.realpathSync(filePath);
+  return isWithinDirectory(fs.realpathSync(directory), realPath) ? realPath : undefined;
+}
+
 function resolveWikiPath(store: AgentStore): string {
   let dir: string;
   const settings = store.getSettings();
@@ -162,8 +175,8 @@ export function wikiRoutes(store: AgentStore): Router {
   router.get('/page/:name', (req, res) => {
     const wikiDir = path.join(resolveWikiPath(store), 'wiki');
     const pageName = decodeURIComponent(req.params.name);
-    const filePath = path.join(wikiDir, pageName);
-    if (!filePath.startsWith(wikiDir)) {
+    const filePath = resolveContainedPath(wikiDir, pageName);
+    if (!filePath) {
       res.status(400).json({ error: 'Invalid path' });
       return;
     }
@@ -222,8 +235,8 @@ export function publicWikiRoutes(store: AgentStore): Router {
     if (!WIKI_ASSET_EXTENSIONS.has(ext)) { res.status(403).send('Forbidden file type'); return; }
     const wikiDir = resolveWikiPath(store);
 
-    const filePath = path.resolve(wikiDir, assetPath);
-    if (!filePath.startsWith(path.resolve(wikiDir))) { res.status(400).send('Invalid path'); return; }
+    const filePath = resolveContainedPath(wikiDir, assetPath);
+    if (!filePath) { res.status(400).send('Invalid path'); return; }
     if (!fs.existsSync(filePath)) { res.status(404).send('Not found'); return; }
     res.sendFile(filePath);
   });
@@ -249,8 +262,8 @@ export function publicWikiRoutes(store: AgentStore): Router {
       return;
     }
 
-    const filePath = path.resolve(wikiBase, pagePath);
-    if (!filePath.startsWith(path.resolve(wikiBase))) {
+    const filePath = resolveContainedPath(wikiBase, pagePath);
+    if (!filePath) {
       res.status(400).send('Invalid path');
       return;
     }

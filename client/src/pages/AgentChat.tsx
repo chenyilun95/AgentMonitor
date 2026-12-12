@@ -13,6 +13,7 @@ import { getAgentStatusClass, getAgentStatusLabel } from '../lib/agentStatus';
 import { buildCommitPrompt, buildMergeToBasePrompt, buildUpdateFromBasePrompt } from '../lib/commitPrompt';
 import { buildResumeCommand } from '../lib/resumeCommand';
 import { mergeSentMessage } from '../lib/mergeSentMessage';
+import { getHistoryRevision } from '../lib/historyTurns';
 import { getSlashCommandDefinitions, executeSlashCommand } from '../lib/slashCommands';
 import {
   getReasoningEffortLabel,
@@ -32,8 +33,11 @@ const TerminalView = lazy(() => import('../components/TerminalView').then(module
 
 export function AgentChat() {
   const { id } = useParams<{ id: string }>();
-  const routeIdRef = useRef(id);
-  routeIdRef.current = id;
+  return <AgentChatSession key={id} />;
+}
+
+function AgentChatSession() {
+  const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { t } = useTranslation();
@@ -86,6 +90,18 @@ export function AgentChat() {
   const [showMobileActions, setShowMobileActions] = useState(false);
   const [loadingEarlierMessages, setLoadingEarlierMessages] = useState(false);
   const [scrollingToTop, setScrollingToTop] = useState(false);
+  const fetchSequenceRef = useRef(0);
+  const historyRevisionRef = useRef(0);
+  historyRevisionRef.current = Math.max(historyRevisionRef.current, getHistoryRevision(agent));
+
+  const resetHistoryState = useCallback(() => {
+    setLocalMessages([]);
+    setInputRequired(null);
+    setExpandedTools(new Set());
+    setShowHistoryPicker(false);
+    inputHistoryRef.current = [];
+    historyIdxRef.current = -1;
+  }, []);
 
   const addLocalMessage = (content: string, role = 'system') => {
     const timestamp = Date.now();
@@ -132,22 +148,28 @@ export function AgentChat() {
 
   const fetchAgent = useCallback(async (forceOverwrite = false) => {
     if (!id) return;
+    const sequence = ++fetchSequenceRef.current;
     try {
       const data = await api.getAgent(id, { messageLimit: CHAT_MESSAGE_PAGE_SIZE });
-      if (routeIdRef.current !== id) return;
+      const revision = getHistoryRevision(data);
+      if (sequence !== fetchSequenceRef.current || revision < historyRevisionRef.current) return;
+      if (revision > historyRevisionRef.current) resetHistoryState();
+      historyRevisionRef.current = revision;
       setLoadError(false);
       void refreshDirectPeers(data);
       setAgent(prev => {
-        if (prev?.id === data.id && (data.conversationRevision || 0) < (prev.conversationRevision || 0)) return prev;
-        if (!prev || prev.id !== data.id || forceOverwrite
-          || (data.conversationRevision || 0) > (prev.conversationRevision || 0)) return data;
+        if (!prev || prev.id !== data.id || forceOverwrite || getHistoryRevision(prev) !== revision) return data;
         // Polling returns only the latest page. Merge it with any older pages
         // already loaded locally and retain optimistic messages.
         const byId = new Map(prev.messages.map(message => [message.id, message]));
         for (const message of data.messages) byId.set(message.id, message);
         const messages = [...byId.values()];
-        const messagePage = prev.messagePage?.hasMore === false
-          ? { ...data.messagePage, ...prev.messagePage, total: data.messagePage?.total ?? prev.messagePage.total }
+        const messagePage = prev.messages.length > 0
+          ? {
+            ...data.messagePage,
+            ...(prev.messagePage ?? { hasMore: false, userTurnOffset: 0, oldestMessageId: prev.messages[0].id }),
+            total: Math.max(data.messagePage?.total ?? 0, messages.length),
+          }
           : data.messagePage;
         return { ...data, messages, messagePage };
       });
@@ -169,9 +191,9 @@ export function AgentChat() {
       // A temporary network/server interruption must not eject the user from
       // the conversation. Keep the current snapshot and retry through the
       // socket reconnect/fallback polling paths.
-      setLoadError(true);
+      if (sequence === fetchSequenceRef.current) setLoadError(true);
     }
-  }, [id, refreshDirectPeers]);
+  }, [id, refreshDirectPeers, resetHistoryState]);
 
   const loadEarlierMessages = useCallback(async () => {
     const current = agentRef.current;
@@ -184,10 +206,14 @@ export function AgentChat() {
         messageLimit: CHAT_MESSAGE_PAGE_SIZE,
         beforeMessageId,
       });
-      if (routeIdRef.current !== id) return;
+      const revision = getHistoryRevision(page);
+      if (revision < historyRevisionRef.current) return;
+      if (revision !== getHistoryRevision(current)) {
+        await fetchAgent();
+        return;
+      }
       setAgent(prev => {
-        if (!prev) return page;
-        if (prev.id !== page.id || (prev.conversationRevision || 0) !== (page.conversationRevision || 0)) return prev;
+        if (!prev || prev.id !== page.id || getHistoryRevision(prev) !== revision) return prev;
         const existingIds = new Set(prev.messages.map(message => message.id));
         return {
           ...prev,
@@ -203,7 +229,7 @@ export function AgentChat() {
     } finally {
       setLoadingEarlierMessages(false);
     }
-  }, [id, loadingEarlierMessages]);
+  }, [id, loadingEarlierMessages, fetchAgent]);
 
   useEffect(() => {
     setDirectPeers([]);
@@ -219,12 +245,12 @@ export function AgentChat() {
     };
 
     // Primary: incremental delta (lightweight, only new messages + metadata)
-    const onDelta = (data: { agentId: string; delta: { conversationRevision?: number; messages: Agent['messages']; status: string; costUsd?: number; tokenUsage?: Agent['tokenUsage']; contextWindow?: Agent['contextWindow']; lastActivity: number; interactionMode?: Agent['interactionMode']; pendingPlan?: Agent['pendingPlan']; pendingQuestion?: Agent['pendingQuestion']; currentBranch?: string } }) => {
+    const onDelta = (data: { agentId: string; delta: { historyRevision?: number; conversationRevision?: number; messages: Agent['messages']; status: string; costUsd?: number; tokenUsage?: Agent['tokenUsage']; contextWindow?: Agent['contextWindow']; lastActivity: number; interactionMode?: Agent['interactionMode']; pendingPlan?: Agent['pendingPlan']; pendingQuestion?: Agent['pendingQuestion']; currentBranch?: string } }) => {
       if (data.agentId !== id) return;
       markSocketActivity();
       setAgent(prev => {
         if (!prev) return prev;
-        if ((data.delta.conversationRevision || 0) !== (prev.conversationRevision || 0)) return prev;
+        if (getHistoryRevision(data.delta) !== getHistoryRevision(prev)) return prev;
         const existingIds = new Set(prev.messages.map(m => m.id));
         const newMsgs = data.delta.messages.filter(m => !existingIds.has(m.id));
         const messages = [...prev.messages, ...newMsgs];
@@ -250,20 +276,23 @@ export function AgentChat() {
 
     const onUpdate = (data: { agentId: string; agent: Agent }) => {
       if (data.agentId === id && data.agent) {
+        const revision = getHistoryRevision(data.agent);
+        if (revision < historyRevisionRef.current) return;
+        if (revision > historyRevisionRef.current) resetHistoryState();
+        historyRevisionRef.current = revision;
         markSocketActivity();
         setAgent(prev => {
-          if (!prev) return data.agent;
-          if ((data.agent.conversationRevision || 0) < (prev.conversationRevision || 0)) return prev;
-          if ((data.agent.conversationRevision || 0) > (prev.conversationRevision || 0)) return data.agent;
+          if (!prev || getHistoryRevision(prev) !== revision) return data.agent;
           const byId = new Map(prev.messages.map(m => [m.id, m]));
           for (const m of data.agent.messages) byId.set(m.id, m);
           const messages = [...byId.values()];
           return {
             ...data.agent,
             messages,
-            messagePage: prev.messagePage
-              ? { ...prev.messagePage, total: Math.max(prev.messagePage.total, messages.length) }
-              : undefined,
+            messagePage: {
+              ...(data.agent.messagePage ?? { hasMore: false, userTurnOffset: 0, oldestMessageId: messages[0]?.id }),
+              total: Math.max(data.agent.messagePage?.total ?? 0, messages.length),
+            },
           };
         });
       }
@@ -297,21 +326,24 @@ export function AgentChat() {
     socket.on('agent:input_required', onInputRequired);
     const onSnapshot = (data: { agentId: string; agent: Agent }) => {
       if (data.agentId !== id || !data.agent) return;
+      const revision = getHistoryRevision(data.agent);
+      if (revision < historyRevisionRef.current) return;
       markSocketActivity();
-      if ((data.agent.conversationRevision || 0) > (agentRef.current?.conversationRevision || 0)) void fetchAgent(true);
-      setAgent(prev => {
-        if (!prev || (data.agent.conversationRevision || 0) < (prev.conversationRevision || 0)) return prev;
-        if ((data.agent.conversationRevision || 0) > (prev.conversationRevision || 0)) {
-          // Summary snapshots contain only a preview; fetch the replacement
-          // history instead of retaining messages from the previous revision.
-          return { ...data.agent, messages: [] };
-        }
-        return {
-          ...prev, ...data.agent, messages: prev.messages, messagePage: prev.messagePage,
-          structuredOutput: data.agent.structuredOutput ?? prev.structuredOutput,
-          codeSnapshots: data.agent.codeSnapshots ?? prev.codeSnapshots,
-        };
-      });
+      if (revision > historyRevisionRef.current) {
+        historyRevisionRef.current = revision;
+        resetHistoryState();
+        setAgent({ ...data.agent, messages: [], messagePage: undefined });
+        void fetchAgent();
+        return;
+      }
+      setAgent(prev => prev ? {
+        ...prev,
+        ...data.agent,
+        messages: prev.messages,
+        messagePage: prev.messagePage,
+        structuredOutput: data.agent.structuredOutput ?? prev.structuredOutput,
+        codeSnapshots: data.agent.codeSnapshots ?? prev.codeSnapshots,
+      } : prev);
     };
     socket.on('agent:snapshot', onSnapshot);
 
@@ -344,7 +376,7 @@ export function AgentChat() {
       socket.off('agent:snapshot', onSnapshot);
       socket.off('connect', onReconnect);
     };
-  }, [id, fetchAgent]);
+  }, [id, fetchAgent, resetHistoryState]);
 
   const scrollToLatestMessage = useCallback(() => {
     virtuosoRef.current?.scrollTo({ top: Number.MAX_SAFE_INTEGER, behavior: 'smooth' });
@@ -458,9 +490,7 @@ export function AgentChat() {
             clearTimeout(escTimerRef.current);
             escTimerRef.current = null;
           }
-          const currentAgent = agentRef.current;
-          const turns = currentAgent?.messages.filter(m => m.role === 'user') || [];
-          setHistoryPickerIdx(Math.max(turns.length - 1, 0));
+          setHistoryPickerIdx(0);
           setShowHistoryPicker(true);
         } else {
           // First Esc — wait to see if a second follows (debounce)
@@ -480,12 +510,13 @@ export function AgentChat() {
       // Arrow-key navigation inside history picker
       if (showHistoryPicker) {
         const userTurns = historyTurns;
+        if (historyLoading || userTurns.length === 0) return;
         if (e.key === 'ArrowDown') {
           e.preventDefault();
-          setHistoryPickerIdx(i => Math.max(i - 1, 0));
+          setHistoryPickerIdx(index => Math.max(index - 1, 0));
         } else if (e.key === 'ArrowUp') {
           e.preventDefault();
-          setHistoryPickerIdx(i => Math.min(i + 1, userTurns.length - 1));
+          setHistoryPickerIdx(index => Math.min(index + 1, userTurns.length - 1));
         } else if (e.key === 'Enter') {
           e.preventDefault();
           void restoreHistoryTurn(historyPickerIdx);
@@ -496,7 +527,7 @@ export function AgentChat() {
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [id, agent, showHistoryPicker, historyPickerIdx, historyTurns, navigate, restoreHistoryTurn, t]);
+  }, [id, agent, showHistoryPicker, historyPickerIdx, historyTurns, historyLoading, navigate, restoreHistoryTurn, t]);
 
   const handleInputChange = (value: string) => {
     setInput(value);

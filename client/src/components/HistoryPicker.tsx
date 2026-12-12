@@ -1,6 +1,10 @@
+import type { AgentClientView } from '@agent-monitor/shared';
+import { getHistoryTurns } from '../lib/historyTurns';
+
 interface HistoryPickerProps {
-  turns: Array<{ id: string; content: string; timestamp: number }>;
-  loading: boolean;
+  agent?: AgentClientView | null;
+  turns?: Array<{ id: string; content: string; timestamp: number }>;
+  loading?: boolean;
   error?: string;
   historyPickerIdx: number;
   historyRestoringIdx: number | null;
@@ -10,7 +14,10 @@ interface HistoryPickerProps {
   t: (key: string) => string;
 }
 
-export function HistoryPicker({ turns: userTurns, loading, error, historyPickerIdx, historyRestoringIdx, onClose, onRestore, onHover, t }: HistoryPickerProps) {
+export function HistoryPicker({ agent, turns, loading, error, historyPickerIdx, historyRestoringIdx, onClose, onRestore, onHover, t }: HistoryPickerProps) {
+  const fallback = getHistoryTurns(agent ?? null);
+  const userTurns = turns ?? fallback.turns;
+  const offset = turns ? 0 : fallback.offset;
 
   return (
     <div className="modal-overlay" onClick={onClose}>
@@ -25,7 +32,7 @@ export function HistoryPicker({ turns: userTurns, loading, error, historyPickerI
         <div style={{ overflowY: 'auto', flex: 1 }}>
           {loading ? <div style={{ padding: 24 }}>{t('common.loading')}</div> : error ? <div role="alert" style={{ padding: 24 }}>{error}</div> : userTurns.length === 0 ? (
             <div style={{ padding: 24, textAlign: 'center', color: 'var(--text-muted)' }}>{t('chat.noHistory')}</div>
-          ) : [...userTurns].reverse().map((msg, ri) => { const i = userTurns.length - 1 - ri; return (
+          ) : [...userTurns].reverse().map((msg, ri) => { const i = offset + userTurns.length - 1 - ri; return (
             <button
               type="button"
               key={msg.id}

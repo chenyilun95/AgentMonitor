@@ -969,7 +969,8 @@ export class AgentManager extends EventEmitter {
   private emitMessageDelta(agent: Agent, newMessages: AgentMessage[]): void {
     if (newMessages.length > 0) {
       this.emit('agent:delta', agent.id, {
-        conversationRevision: agent.conversationRevision,
+        conversationRevision: Math.max(agent.conversationRevision ?? 0, agent.historyRevision ?? 0),
+        historyRevision: Math.max(agent.conversationRevision ?? 0, agent.historyRevision ?? 0),
         messages: newMessages,
         status: agent.status,
         costUsd: agent.costUsd,
@@ -2352,7 +2353,8 @@ export class AgentManager extends EventEmitter {
     agent.queuedMessages = [];
     agent.queuePaused = false;
     agent.messages = [];
-    agent.conversationRevision = (agent.conversationRevision || 0) + 1;
+    agent.conversationRevision = Math.max(agent.conversationRevision ?? 0, agent.historyRevision ?? 0) + 1;
+    agent.historyRevision = agent.conversationRevision;
     agent.status = 'stopped';
     agent.runOutcome = 'canceled';
     agent.pid = undefined;
@@ -2366,6 +2368,7 @@ export class AgentManager extends EventEmitter {
     this.commitConversationRecovery(agent);
     this.releaseCodeSnapshots(agent);
     agent.pendingPlan = undefined;
+    agent.pendingQuestion = undefined;
     agent.lastActivity = Date.now();
     delete agent.config.flags.resume;
 
@@ -2795,7 +2798,8 @@ export class AgentManager extends EventEmitter {
       if (restoreConv) {
         agent.restoredConversationSeed = agent.messages.length
           ? this.buildConversationSeed(agent.messages) : undefined;
-        agent.conversationRevision = (agent.conversationRevision || 0) + 1;
+        agent.conversationRevision = Math.max(agent.conversationRevision ?? 0, agent.historyRevision ?? 0) + 1;
+        agent.historyRevision = agent.conversationRevision;
         agent.sessionId = undefined;
         delete agent.config.flags.resume;
       } else if (agent.sessionId && agent.config.provider === 'claude') {

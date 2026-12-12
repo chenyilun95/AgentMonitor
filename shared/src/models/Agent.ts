@@ -111,6 +111,8 @@ export interface Agent {
   messages: AgentMessage[];
   /** Changes when history is replaced, so delayed responses cannot undo a rewind. */
   conversationRevision?: number;
+  /** Compatibility alias; history mutations advance both revision fields together. */
+  historyRevision?: number;
   queuedMessages?: AgentQueuedMessage[];
   queuePaused?: boolean;
   pendingIntegrationCleanup?: boolean;
@@ -164,5 +166,6 @@ export interface AgentClientView extends Omit<Agent, 'preRestoreSnapshot' | 'log
     hasMore: boolean;
     total: number;
     oldestMessageId?: string;
+    userTurnOffset?: number;
   };
 }
