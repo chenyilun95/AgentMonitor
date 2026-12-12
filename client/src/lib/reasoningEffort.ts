@@ -19,10 +19,9 @@ export function getSupportedReasoningEfforts(
   provider: AgentProvider,
   runtimeCapabilities?: RuntimeCapabilities | null,
 ): ReasoningEffort[] {
+  if (runtimeCapabilities?.discoveryState === 'pending') return FALLBACK_REASONING_EFFORTS[provider];
   const detected = runtimeCapabilities?.providers?.[provider]?.reasoningEfforts;
-  return detected && detected.length > 0
-    ? detected
-    : FALLBACK_REASONING_EFFORTS[provider];
+  return detected ?? FALLBACK_REASONING_EFFORTS[provider];
 }
 
 export function getReasoningEffortOptions(

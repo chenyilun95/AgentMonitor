@@ -1,5 +1,5 @@
-import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
-import { Routes, Route, Link, useLocation } from 'react-router-dom';
+import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Routes, Route, Link, useLocation, useNavigate } from 'react-router-dom';
 import { Login } from './pages/Login';
 import { useAuth } from './hooks/useAuth';
 import { LanguageProvider, useTranslation } from './i18n';
@@ -35,11 +35,24 @@ const Wiki = lazy(() => import('./pages/Wiki').then(module => ({ default: module
 
 function NavBar({ onLogout }: { onLogout?: () => void }) {
   const location = useLocation();
+  const navigate = useNavigate();
   const { t } = useTranslation();
+  const composingRef = useRef(false);
+  const inputRef = useRef<HTMLInputElement>(null);
   const [theme, setTheme] = useState(() => localStorage.getItem('agentmonitor-theme') || 'light');
   const [wikiInput, setWikiInput] = useState('');
   const [wikiCreating, setWikiCreating] = useState(false);
   const [wikiDir, setWikiDir] = useState<string | null>(null);
+  const searchParams = new URLSearchParams(location.search);
+  const searching = location.pathname === '/' && searchParams.get('search') === '1';
+  const searchQuery = searching ? searchParams.get('q') || '' : null;
+
+  useEffect(() => {
+    if (searchQuery !== null) {
+      setWikiInput(searchQuery);
+      inputRef.current?.focus();
+    }
+  }, [location.key, searchQuery]);
 
   useEffect(() => {
     api.getWikiConfig().then(c => { if (c.exists) setWikiDir(c.wikiDirectory); }).catch(() => {});
@@ -89,20 +102,51 @@ function NavBar({ onLogout }: { onLogout?: () => void }) {
           {t('nav.servers')}
         </Link>
       </div>
-      {wikiDir && (
-        <div className="nav-wiki-search">
+      <div className="nav-agent-actions">
+        <form className="nav-wiki-search" aria-label={t('nav.agentInput')} onSubmit={event => {
+          event.preventDefault();
+          if (composingRef.current || wikiCreating) return;
+          if (wikiDir) void handleWikiAdd();
+          else navigate('/create', { state: { initialPrompt: wikiInput.trim() } });
+        }}>
           <input
+            ref={inputRef}
+            id="agent-action-input"
+            type="text"
+            aria-label={t('nav.agentInput')}
             value={wikiInput}
             onChange={e => setWikiInput(e.target.value)}
-            placeholder={t('wiki.sourcePlaceholder')}
-            onKeyDown={e => { if (e.key === 'Enter' && wikiInput.trim()) handleWikiAdd(); }}
+            placeholder={t(wikiDir ? 'wiki.sourcePlaceholder' : 'nav.agentInputPlaceholder')}
+            onCompositionStart={() => { composingRef.current = true; }}
+            onCompositionEnd={() => { composingRef.current = false; }}
+            onKeyDown={event => {
+              const composing = composingRef.current || event.nativeEvent.isComposing || event.keyCode === 229;
+              if (event.key === 'Enter' && composing) event.preventDefault();
+              if (event.key === 'Escape' && searching && !composing) {
+                event.preventDefault();
+                searchParams.delete('search');
+                searchParams.delete('q');
+                navigate({ pathname: '/', search: searchParams.toString() }, { replace: true });
+              }
+            }}
             disabled={wikiCreating}
           />
-          <button className="btn btn-sm" onClick={handleWikiAdd} disabled={!wikiInput.trim() || wikiCreating}>
+          <button type="submit" className="btn btn-sm" aria-label={t('nav.newAgent')} title={t('nav.newAgent')} disabled={wikiCreating || (!!wikiDir && !wikiInput.trim())}>
             {wikiCreating ? '...' : '+'}
           </button>
-        </div>
-      )}
+        </form>
+        <button type="button" className="btn btn-outline" aria-label={t('dashboard.search')} title={t('dashboard.search')} onClick={() => {
+          const params = new URLSearchParams({ search: '1' });
+          if (wikiInput.trim()) params.set('q', wikiInput.trim());
+          navigate(`/?${params}`);
+        }}>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+            <circle cx="10.5" cy="10.5" r="6.5" />
+            <path d="m16 16 5 5" />
+          </svg>
+          <span>{t('dashboard.search')}</span>
+        </button>
+      </div>
       <button
         className="nav-control"
         onClick={() => {

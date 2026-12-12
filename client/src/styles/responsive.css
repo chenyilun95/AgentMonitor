@@ -18,8 +18,7 @@
   .nav {
     padding: 8px 12px;
     gap: 8px;
-    flex-wrap: nowrap;
-    overflow-x: auto;
+    flex-wrap: wrap;
     scrollbar-width: none;
   }
 
@@ -28,7 +27,26 @@
   }
 
   .nav-links {
-    flex: 0 0 auto;
+    flex: 1 0 100%;
+    min-width: 0;
+    order: 2;
+    overflow-x: auto;
+  }
+
+  .nav-brand {
+    order: -2;
+  }
+
+  .nav-agent-actions {
+    order: 1;
+    flex-basis: 100%;
+    min-width: 0;
+  }
+
+  .nav-agent-actions > .btn {
+    min-width: 40px;
+    min-height: 40px;
+    padding: 8px;
   }
 
   .nav-links a {

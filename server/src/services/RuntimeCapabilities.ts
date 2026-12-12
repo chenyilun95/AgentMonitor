@@ -1,9 +1,11 @@
-import { spawnSync } from 'child_process';
+import { execFile } from 'child_process';
+import type { ModelCandidate, ProviderRuntimeCapabilities, RuntimeCapabilities } from '@agent-monitor/shared';
 import { config } from '../config.js';
 import type { AgentProvider, ReasoningEffort } from '../models/Agent.js';
 import { isReasoningEffort } from '../models/Agent.js';
-
-type DetectionSource = 'help' | 'version-threshold' | 'fallback' | 'unavailable';
+import { getAgentEnvironment } from './AgentEnvironment.js';
+import { LocalModelCatalog, localModelCatalog } from './LocalModelCatalog.js';
+export type { ProviderRuntimeCapabilities, RuntimeCapabilities } from '@agent-monitor/shared';
 
 interface CommandResult {
   stdout: string;
@@ -12,55 +14,21 @@ interface CommandResult {
   error?: Error;
 }
 
-export interface ProviderRuntimeCapabilities {
-  available: boolean;
-  version?: string;
-  reasoningEfforts: ReasoningEffort[];
-  models: string[];
-  detectedFrom: DetectionSource;
-}
-
-export interface RuntimeCapabilities {
-  checkedAt: number;
-  providers: Record<AgentProvider, ProviderRuntimeCapabilities>;
-}
-
-type CommandRunner = (bin: string, args: string[]) => CommandResult;
+type CommandRunner = (bin: string, args: string[]) => CommandResult | Promise<CommandResult>;
 
 const CACHE_TTL_MS = 60_000;
-const DEFAULT_CLAUDE_REASONING_EFFORTS: ReasoningEffort[] = ['low', 'medium', 'high'];
 const DEFAULT_CODEX_REASONING_EFFORTS: ReasoningEffort[] = ['low', 'medium', 'high'];
-const DEFAULT_CLAUDE_MODELS = [
-  'sonnet',
-  'opus',
-  'haiku',
-  'sonnet[1m]',
-  'opusplan',
-  'claude-sonnet-4-6',
-  'claude-opus-4-1-20250805',
-  'claude-opus-4-20250514',
-  'claude-sonnet-4-20250514',
-  'claude-3-5-haiku-20241022',
-];
-const LEGACY_CODEX_MODELS = ['gpt-5'];
-const GPT54_CODEX_MODELS = [...LEGACY_CODEX_MODELS, 'gpt-5.4', 'gpt-5.4-mini'];
-const DEFAULT_CODEX_MODELS = ['gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini', 'gpt-5.4-nano', 'gpt-5-codex', 'gpt-5'];
 const CODEX_XHIGH_MIN_VERSION = '0.117.0';
-const CODEX_GPT54_MIN_VERSION = '0.117.0';
-const CODEX_GPT55_MIN_VERSION = '0.128.0';
 
-function runCommand(bin: string, args: string[]): CommandResult {
-  const result = spawnSync(bin, args, {
-    encoding: 'utf-8',
-    timeout: 5000,
+function runCommand(bin: string, args: string[]): Promise<CommandResult> {
+  return new Promise((resolve) => {
+    execFile(bin, args, { encoding: 'utf8', timeout: 5000, maxBuffer: 256 * 1024, env: getAgentEnvironment() },
+      (error, stdout, stderr) => resolve({ stdout, stderr, status: error ? 1 : 0, error: error || undefined }));
   });
+}
 
-  return {
-    stdout: result.stdout || '',
-    stderr: result.stderr || '',
-    status: result.status,
-    error: result.error ? new Error(String(result.error.message || result.error)) : undefined,
-  };
+function unavailable(): ProviderRuntimeCapabilities {
+  return { available: false, models: [], modelDetails: [], reasoningEfforts: [], detectedFrom: 'unavailable' };
 }
 
 function parseVersion(text: string): string | undefined {
@@ -109,30 +77,33 @@ function uniqueStrings(values: string[]): string[] {
 }
 
 export class RuntimeCapabilitiesService {
-  private cache?: RuntimeCapabilities;
+  private cache: RuntimeCapabilities = {
+    checkedAt: 0, discoveryState: 'pending', providers: { claude: unavailable(), codex: unavailable() },
+  };
   private cacheAt = 0;
+  private refreshing?: Promise<RuntimeCapabilities>;
 
   constructor(
     private readonly commandRunner: CommandRunner = runCommand,
     private readonly cacheTtlMs = CACHE_TTL_MS,
+    private readonly catalog: LocalModelCatalog = localModelCatalog,
   ) {}
 
-  getCapabilities(forceRefresh = false): RuntimeCapabilities {
-    const now = Date.now();
-    if (!forceRefresh && this.cache && now - this.cacheAt < this.cacheTtlMs) {
-      return this.cache;
-    }
+  getCapabilities(): RuntimeCapabilities {
+    return { ...this.cache, apiConnections: this.catalog.getConnections(), warnings: this.catalog.getWarnings() };
+  }
 
-    this.cache = {
-      checkedAt: now,
-      providers: {
-        claude: this.detectClaude(),
-        codex: this.detectCodex(),
-      },
-    };
-    this.cacheAt = now;
-
-    return this.cache;
+  refresh(force = false): Promise<RuntimeCapabilities> {
+    if (this.refreshing) return this.refreshing;
+    if (!force && this.cacheAt && Date.now() - this.cacheAt < this.cacheTtlMs) return Promise.resolve(this.getCapabilities());
+    this.refreshing = (async () => {
+      await this.catalog.refresh();
+      const [claude, codex] = await Promise.all([this.detectClaude(), this.detectCodex()]);
+      this.cacheAt = Date.now();
+      this.cache = { checkedAt: this.cacheAt, discoveryState: 'ready', providers: { claude, codex } };
+      return this.getCapabilities();
+    })().finally(() => { this.refreshing = undefined; });
+    return this.refreshing;
   }
 
   getSupportedReasoningEfforts(provider: AgentProvider): ReasoningEffort[] {
@@ -148,6 +119,7 @@ export class RuntimeCapabilitiesService {
   }
 
   normalizeReasoningEffort(provider: AgentProvider, effort: unknown): ReasoningEffort | undefined {
+    if (this.cache.discoveryState === 'pending') return isReasoningEffort(effort) ? effort : undefined;
     return this.isReasoningEffortSupported(provider, effort) ? effort : undefined;
   }
 
@@ -155,76 +127,58 @@ export class RuntimeCapabilitiesService {
     return typeof model === 'string' && this.getSupportedModels(provider).includes(model);
   }
 
-  private detectClaude(): ProviderRuntimeCapabilities {
-    const versionResult = this.commandRunner(config.claudeBin, ['--version']);
-    const helpResult = this.commandRunner(config.claudeBin, ['--help']);
+  private async detectClaude(): Promise<ProviderRuntimeCapabilities> {
+    const [versionResult, helpResult] = await Promise.all([
+      this.commandRunner(config.claudeBin, ['--version']), this.commandRunner(config.claudeBin, ['--help']),
+    ]);
     const version = parseVersion([versionResult.stdout, versionResult.stderr].join('\n'));
     const helpText = [helpResult.stdout, helpResult.stderr].join('\n');
-    const reasoningEfforts = this.parseClaudeEfforts(helpText);
-    const parsedModels = this.parseClaudeModels(helpText);
-    const models = uniqueStrings([...DEFAULT_CLAUDE_MODELS, ...parsedModels]);
-
-    if (reasoningEfforts.length > 0) {
-      return {
-        available: true,
-        version,
-        reasoningEfforts,
-        models,
-        detectedFrom: 'help',
-      };
-    }
-
-    const available = !versionResult.error || !helpResult.error;
-    if (!available) {
-      return {
-        available: false,
-        version,
-        reasoningEfforts: [],
-        models: [],
-        detectedFrom: 'unavailable',
-      };
-    }
-
-    return {
-      available: true,
-      version,
-      reasoningEfforts: DEFAULT_CLAUDE_REASONING_EFFORTS,
-      models,
-      detectedFrom: 'fallback',
-    };
-  }
-
-  private detectCodex(): ProviderRuntimeCapabilities {
-    const versionResult = this.commandRunner(config.codexBin, ['--version']);
-    const versionText = [versionResult.stdout, versionResult.stderr].join('\n');
-    const version = parseVersion(versionText);
-
-    if (versionResult.error && !version) {
-      return {
-        available: false,
-        version,
-        reasoningEfforts: [],
-        models: [],
-        detectedFrom: 'unavailable',
-      };
-    }
-
-    const reasoningEfforts: ReasoningEffort[] = version && compareVersions(version, CODEX_XHIGH_MIN_VERSION) >= 0
-      ? [...DEFAULT_CODEX_REASONING_EFFORTS, 'xhigh']
-      : [...DEFAULT_CODEX_REASONING_EFFORTS];
-    const models = version && compareVersions(version, CODEX_GPT55_MIN_VERSION) >= 0
-      ? [...DEFAULT_CODEX_MODELS]
-      : version && compareVersions(version, CODEX_GPT54_MIN_VERSION) >= 0
-        ? [...GPT54_CODEX_MODELS]
-        : [...LEGACY_CODEX_MODELS];
+    const helpOk = !helpResult.error && helpResult.status === 0;
+    if ((versionResult.error || versionResult.status !== 0) && !helpOk) return unavailable();
+    const reasoningEfforts = helpOk ? this.parseClaudeEfforts(helpText) : [];
+    const parsedModels = helpOk ? this.parseClaudeModels(helpText) : [];
+    const modelDetails = this.mergeCandidates('claude', parsedModels);
 
     return {
       available: true,
       version,
       reasoningEfforts,
-      models,
+      models: modelDetails.map((candidate) => candidate.modelId),
+      modelDetails,
+      detectedFrom: helpOk ? 'help' : 'fallback',
+    };
+  }
+
+  private async detectCodex(): Promise<ProviderRuntimeCapabilities> {
+    const versionResult = await this.commandRunner(config.codexBin, ['--version']);
+    const versionText = [versionResult.stdout, versionResult.stderr].join('\n');
+    const version = parseVersion(versionText);
+
+    if (versionResult.error || versionResult.status !== 0) return unavailable();
+
+    const reasoningEfforts: ReasoningEffort[] = version && compareVersions(version, CODEX_XHIGH_MIN_VERSION) >= 0
+      ? [...DEFAULT_CODEX_REASONING_EFFORTS, 'xhigh']
+      : [...DEFAULT_CODEX_REASONING_EFFORTS];
+    const modelDetails = this.mergeCandidates('codex', []);
+
+    return {
+      available: true,
+      version,
+      reasoningEfforts,
+      models: modelDetails.map((candidate) => candidate.modelId),
+      modelDetails,
       detectedFrom: version ? 'version-threshold' : 'fallback',
     };
+  }
+
+  private mergeCandidates(provider: AgentProvider, helpModels: string[]): ModelCandidate[] {
+    const candidates = this.catalog.getCandidates(provider).map((candidate) => ({ ...candidate, sources: [...candidate.sources] }));
+    for (const modelId of helpModels) {
+      const candidate = candidates.find((item) => item.modelId === modelId);
+      if (candidate) candidate.sources.push('cli-help');
+      else candidates.push({ modelId, sources: ['cli-help'] });
+    }
+    return candidates;
   }
 
   private parseClaudeEfforts(helpText: string): ReasoningEffort[] {

@@ -10,6 +10,8 @@ import { runtimeCapabilities } from '../services/RuntimeCapabilities.js';
 import { sanitizeAgentListSnapshot, sanitizeAgentSnapshot, sanitizeAgentSnapshotPage } from '../utils/agentSnapshot.js';
 import { normalizeUserPath } from '../utils/pathUtils.js';
 import { config } from '../config.js';
+import { searchAgentHistory } from '../utils/agentHistorySearch.js';
+import { localModelCatalog, ModelProbeError } from '../services/LocalModelCatalog.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -33,6 +35,28 @@ export function settingsRoutes(store: AgentStore): Router {
 
   router.get('/runtime-capabilities', (_req, res) => {
     res.json(runtimeCapabilities.getCapabilities());
+  });
+
+  router.post('/runtime-capabilities/refresh', async (_req, res) => {
+    try {
+      res.json(await runtimeCapabilities.refresh(true));
+    } catch {
+      res.status(503).json({ error: 'Local model discovery failed' });
+    }
+  });
+
+  router.post('/runtime-capabilities/verify', async (req, res) => {
+    const { connectionId, modelId, confirmBillable } = req.body || {};
+    if (confirmBillable !== true || typeof connectionId !== 'string' || typeof modelId !== 'string') {
+      res.status(400).json({ error: 'connectionId, modelId and confirmBillable: true are required' });
+      return;
+    }
+    try {
+      res.json(await localModelCatalog.verify(connectionId, modelId));
+    } catch (error) {
+      res.status(error instanceof ModelProbeError ? error.status : 503)
+        .json({ error: error instanceof ModelProbeError ? error.message : 'Model verification failed' });
+    }
   });
 
   router.put('/', (req, res) => {
@@ -79,6 +103,23 @@ export function agentRoutes(manager: AgentManager, store: AgentStore): Router {
     }
     const sanitizer = req.query.summary === '1' ? sanitizeAgentListSnapshot : sanitizeAgentSnapshot;
     res.json(agents.map(sanitizer));
+  });
+
+  router.get('/search', (req, res) => {
+    const query = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const offset = req.query.offset === undefined ? 0
+      : typeof req.query.offset === 'string' ? Number(req.query.offset) : NaN;
+    const limit = req.query.limit === undefined ? 20
+      : typeof req.query.limit === 'string' ? Number(req.query.limit) : NaN;
+    if (!query || query.length > 500) {
+      res.status(400).json({ error: 'q must contain between 1 and 500 characters' });
+      return;
+    }
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+      res.status(400).json({ error: 'offset must be a non-negative integer and limit must be between 1 and 100' });
+      return;
+    }
+    res.json(searchAgentHistory(manager.getAllAgents(), query, offset, limit));
   });
 
   // Get single agent
@@ -131,6 +172,10 @@ export function agentRoutes(manager: AgentManager, store: AgentStore): Router {
   router.post('/', async (req, res) => {
     try {
       const { name, directory, prompt, providerInstructions, claudeMd, adminEmail, whatsappPhone, slackWebhookUrl, flags, provider, labels, workspaceMode, skills } = req.body as CreateAgentRequest;
+      if (provider !== undefined && provider !== 'codex' && provider !== 'claude') {
+        res.status(400).json({ error: 'provider must be claude or codex; other Agent runtimes are not integrated' });
+        return;
+      }
       const nextProvider: AgentProvider = provider === 'codex' ? 'codex' : 'claude';
       const reasoningEffort = flags?.reasoningEffort;
       const requestedDirectory = typeof directory === 'string' ? directory.trim() : '';
@@ -140,6 +185,7 @@ export function agentRoutes(manager: AgentManager, store: AgentStore): Router {
         return;
       }
 
+      if (reasoningEffort !== undefined) await runtimeCapabilities.refresh();
       if (reasoningEffort !== undefined && !runtimeCapabilities.isReasoningEffortSupported(nextProvider, reasoningEffort)) {
         res.status(400).json({ error: reasoningEffortError(nextProvider) });
         return;

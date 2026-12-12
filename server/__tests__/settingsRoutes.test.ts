@@ -1,10 +1,12 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import express from 'express';
 import { AgentStore } from '../src/store/AgentStore.js';
 import { settingsRoutes } from '../src/routes/agents.js';
+import { runtimeCapabilities } from '../src/services/RuntimeCapabilities.js';
+import { localModelCatalog, ModelProbeError } from '../src/services/LocalModelCatalog.js';
 
 // Simple test helper (same pattern as routes.test.ts)
 async function request(app: express.Express, method: string, url: string, body?: unknown) {
@@ -54,6 +56,7 @@ describe('Settings Routes', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
@@ -72,6 +75,45 @@ describe('Settings Routes', () => {
       expect(body.deleteSessionFilesPolicy).toBe('keep');
       expect(Array.isArray(body.promptSuggestions)).toBe(true);
       expect(body.pathHistory).toBeDefined();
+    });
+  });
+
+  describe('model capability endpoints', () => {
+    it('GET reads cached capabilities without running discovery or inference', async () => {
+      const refresh = vi.spyOn(runtimeCapabilities, 'refresh');
+      const verify = vi.spyOn(localModelCatalog, 'verify');
+      const res = await request(app, 'GET', '/api/settings/runtime-capabilities');
+      expect(res.status).toBe(200);
+      expect(refresh).not.toHaveBeenCalled();
+      expect(verify).not.toHaveBeenCalled();
+    });
+
+    it('explicit refresh performs discovery but no inference', async () => {
+      const snapshot = runtimeCapabilities.getCapabilities();
+      const refresh = vi.spyOn(runtimeCapabilities, 'refresh').mockResolvedValue(snapshot);
+      const verify = vi.spyOn(localModelCatalog, 'verify');
+      const res = await request(app, 'POST', '/api/settings/runtime-capabilities/refresh');
+      expect(res.status).toBe(200);
+      expect(refresh).toHaveBeenCalledWith(true);
+      expect(verify).not.toHaveBeenCalled();
+    });
+
+    it('requires explicit billing confirmation', async () => {
+      const verify = vi.spyOn(localModelCatalog, 'verify');
+      const res = await request(app, 'POST', '/api/settings/runtime-capabilities/verify', { connectionId: 'mr', modelId: 'model' });
+      expect(res.status).toBe(400);
+      expect(verify).not.toHaveBeenCalled();
+    });
+
+    it('returns only typed, safe errors and ignores client-supplied URL/key fields', async () => {
+      const verify = vi.spyOn(localModelCatalog, 'verify').mockRejectedValue(new ModelProbeError(409, 'Credentials missing'));
+      const body = { connectionId: 'mr', modelId: 'model', confirmBillable: true, baseUrl: 'https://attacker.test', keyFile: '/etc/passwd' };
+      expect((await request(app, 'POST', '/api/settings/runtime-capabilities/verify', body)).status).toBe(409);
+      expect(verify).toHaveBeenCalledWith('mr', 'model');
+      verify.mockRejectedValue(new Error('private credentials'));
+      const res = await request(app, 'POST', '/api/settings/runtime-capabilities/verify', body);
+      expect(res.status).toBe(503);
+      expect(JSON.stringify(res.body)).not.toContain('private credentials');
     });
   });
 

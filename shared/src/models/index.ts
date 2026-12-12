@@ -1,4 +1,5 @@
 export * from './Agent.js';
+export * from './AgentHistorySearch.js';
 export * from './Task.js';
 export * from './Template.js';
 export * from './Skill.js';

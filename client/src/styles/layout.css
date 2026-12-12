@@ -39,9 +39,37 @@
   display: flex;
   gap: 4px;
   flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.nav-agent-actions {
+  display: flex;
+  flex: 0 1 400px;
+  min-width: 280px;
+  align-items: center;
+  gap: 8px;
+}
+
+.nav-agent-actions .nav-wiki-search {
+  margin: 0;
+  max-width: none;
+  min-width: 0;
+}
+
+.nav-agent-actions > .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex-shrink: 0;
+  padding: 6px 10px;
+  white-space: nowrap;
+  text-decoration: none;
 }
 
 .nav-links a {
+  flex-shrink: 0;
   color: var(--text-muted);
   text-decoration: none;
   padding: 6px 14px;

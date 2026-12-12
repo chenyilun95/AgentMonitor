@@ -1,4 +1,5 @@
 import type {
+  AgentHistorySearchResponse,
   AgentClientView,
   AgentFlags,
   AgentInteractionMode,
@@ -23,6 +24,7 @@ import type {
   ReasoningEffort,
   RestoreConversationResponse,
   RuntimeCapabilities,
+  ModelVerification,
   ServerSettings,
   SessionInfo,
   Skill,
@@ -122,6 +124,10 @@ export const api = {
   getAgents: (refreshBranches = false) => request<AgentClientView[]>(
     `/agents?summary=1${refreshBranches ? '&refreshBranches=1' : ''}`,
   ),
+  searchAgentHistory: (query: string, offset = 0, signal?: AbortSignal) => {
+    const params = new URLSearchParams({ q: query, offset: String(offset), limit: '20' });
+    return request<AgentHistorySearchResponse>(`/agents/search?${params}`, { signal });
+  },
   getAgent: (id: string, options?: { messageLimit?: number; beforeMessageId?: string }) => {
     const params = new URLSearchParams();
     if (options?.messageLimit) params.set('messageLimit', String(options.messageLimit));
@@ -315,7 +321,16 @@ export const api = {
 
   // Server Settings
   getSettings: () => request<ServerSettings>('/settings'),
-  getRuntimeCapabilities: () => request<RuntimeCapabilities>('/settings/runtime-capabilities'),
+  getRuntimeCapabilities: async () => {
+    const capabilities = await request<RuntimeCapabilities>('/settings/runtime-capabilities');
+    return capabilities.discoveryState === 'pending'
+      ? request<RuntimeCapabilities>('/settings/runtime-capabilities/refresh', { method: 'POST' })
+      : capabilities;
+  },
+  refreshRuntimeCapabilities: () => request<RuntimeCapabilities>('/settings/runtime-capabilities/refresh', { method: 'POST' }),
+  verifyModel: (connectionId: string, modelId: string) => request<ModelVerification>('/settings/runtime-capabilities/verify', {
+    method: 'POST', body: JSON.stringify({ connectionId, modelId, confirmBillable: true }),
+  }),
   updateSettings: (data: Partial<ServerSettings>) =>
     request<ServerSettings>('/settings', { method: 'PUT', body: JSON.stringify(data) }),
 

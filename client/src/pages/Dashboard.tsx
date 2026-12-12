@@ -1,14 +1,18 @@
 import { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api, type Agent, type DeleteSessionFilesPolicy, type DirListing } from '../api/client';
 import { getSocket } from '../api/socket';
 import { useTranslation } from '../i18n';
 import { getAgentStatusClass } from '../lib/agentStatus';
+import { AgentHistorySearch } from '../components/AgentHistorySearch';
 import { buildCommitPrompt, buildMergeToBasePrompt, buildUpdateFromBasePrompt } from '../lib/commitPrompt';
 
 export function Dashboard() {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [loading, setLoading] = useState(true);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const showSearch = searchParams.get('search') === '1';
+  const searchQuery = searchParams.get('q') || '';
   const [showSettings, setShowSettings] = useState(false);
   const [retentionHours, setRetentionHours] = useState(24);
   const [deleteSessionFilesPolicy, setDeleteSessionFilesPolicy] = useState<DeleteSessionFilesPolicy>('keep');
@@ -35,6 +39,16 @@ export function Dashboard() {
   ));
   const navigate = useNavigate();
   const { t, lang, setLang } = useTranslation();
+
+  const closeSearch = () => {
+    setSearchParams(current => {
+      const next = new URLSearchParams(current);
+      next.delete('search');
+      next.delete('q');
+      return next;
+    }, { replace: true });
+    document.getElementById('agent-action-input')?.focus();
+  };
 
   const fetchAgents = async (refreshBranches = false) => {
     try {
@@ -392,6 +406,7 @@ export function Dashboard() {
   const activeExternalAgents = agents.filter(
     (a) => a.source === 'external' && (a.status === 'running' || a.status === 'waiting_input'),
   );
+  const isSearching = showSearch && searchQuery.trim().length > 0;
   const displayAgents = agents.filter((a) => {
     if (a.labels?.type === 'wiki') return false;
     return true;
@@ -401,7 +416,7 @@ export function Dashboard() {
     return b.createdAt - a.createdAt;
   });
 
-  const visibleAgents = displayAgents.filter(a => showExternal || a.source !== 'external');
+  const visibleAgents = displayAgents.filter(agent => showExternal || agent.source !== 'external');
   const waitingInputAgents = visibleAgents.filter(a => a.status === 'waiting_input');
   const STALE_MS = 24 * 60 * 60 * 1000;
   const now = Date.now();
@@ -683,9 +698,6 @@ export function Dashboard() {
               {t('dashboard.groupByProject')}
             </button>
           </div>
-          <button className="btn" onClick={() => navigate('/create')}>
-            {t('dashboard.newAgent')}
-          </button>
           <button className="btn btn-outline" onClick={handleNewPath}>
             {t('dashboard.newPath')}
           </button>
@@ -724,7 +736,21 @@ export function Dashboard() {
         </div>
       </div>
 
-      {waitingInputAgents.length > 0 && (
+      {showSearch && (
+        <section id="agent-search" className="dashboard-search" role="search" aria-label={t('dashboard.search')}>
+          <div className="dashboard-search-controls">
+            <p>{searchQuery.trim()
+              ? t('dashboard.searchQuery', { query: searchQuery.trim() })
+              : t('dashboard.searchFromNav')}</p>
+            <button type="button" className="btn btn-outline" onClick={closeSearch}>
+              {t('common.cancel')}
+            </button>
+          </div>
+          <p id="agent-search-hint" className="dashboard-search-hint">{t('dashboard.searchHint')}</p>
+        </section>
+      )}
+
+      {!isSearching && waitingInputAgents.length > 0 && (
         <div className="dashboard-attention">
           <span className="dashboard-attention-label">
             {t('dashboard.needsInputCount', { count: waitingInputAgents.length })}
@@ -744,7 +770,7 @@ export function Dashboard() {
         </div>
       )}
 
-      {staleWorktreeAgents.length > 0 && (
+      {!isSearching && staleWorktreeAgents.length > 0 && (
         <div className="dashboard-attention dashboard-attention-stale">
           <span className="dashboard-attention-label" style={{ color: 'var(--yellow)' }}>
             {t('dashboard.staleAgentCount', { count: staleWorktreeAgents.length })}
@@ -768,7 +794,9 @@ export function Dashboard() {
         </div>
       )}
 
-      {groupBy === 'time' && visibleAgents.length === 0 ? (
+      {isSearching ? (
+        <AgentHistorySearch key={searchQuery.trim()} query={searchQuery.trim()} />
+      ) : groupBy === 'time' && visibleAgents.length === 0 ? (
         <div style={{ textAlign: 'center', padding: 48, color: 'var(--text-muted)' }}>
           {t('dashboard.empty')}
         </div>

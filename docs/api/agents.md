@@ -8,6 +8,20 @@ GET /api/agents
 
 Returns an array of all agents.
 
+## Search Message History
+
+```
+GET /api/agents/search?q=keyword&offset=0&limit=20
+```
+
+Searches the full message history currently retained by Agent Monitor across all agents, including external and wiki agents. It does not search deleted, cleared or unimported sessions. The endpoint searches message content, tool names, tool inputs and tool outputs. Matching is literal and case-insensitive (including Chinese substrings); all whitespace-separated keywords must appear in the same message, possibly in different fields.
+
+- `q`: required, 1–500 characters after trimming.
+- `offset`: non-negative integer, defaults to `0`.
+- `limit`: integer from `1` to `100`, defaults to `20`.
+
+Returns `{ results, total, agentCount, offset, limit }`. Each result contains `agentId`, `agentName`, `provider`, `directory`, `messageId`, `role`, `timestamp`, and `snippets` (`{ field, text }` excerpts). Results are ordered by message timestamp descending, with stable ID tie-breakers. Excerpts are bounded; the search itself examines full stored fields. Invalid parameters return HTTP 400. This endpoint uses the same authentication boundary as the other agent endpoints.
+
 ## Get Agent
 
 ```

@@ -1,121 +1,74 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtemp, mkdir, rm, writeFile } from 'fs/promises';
+import os from 'os';
+import path from 'path';
 import { RuntimeCapabilitiesService } from '../src/services/RuntimeCapabilities.js';
-
-interface MockResult {
-  stdout?: string;
-  stderr?: string;
-  status?: number | null;
-  error?: Error;
-}
-
-function createService(results: Record<string, MockResult>) {
-  return new RuntimeCapabilitiesService((bin, args) => {
-    const key = args.join(' ');
-    const normalizedBin = bin.includes('codex')
-      ? 'codex'
-      : bin.includes('claude')
-        ? 'claude'
-        : bin;
-    const result = results[`${normalizedBin} ${key}`] || results[key] || {};
-    return {
-      stdout: result.stdout || '',
-      stderr: result.stderr || '',
-      status: result.status ?? 0,
-      error: result.error,
-    };
-  }, 0);
-}
+import { LocalModelCatalog } from '../src/services/LocalModelCatalog.js';
 
 describe('RuntimeCapabilitiesService', () => {
-  it('parses Claude effort values from installed help output', () => {
-    const service = createService({
-      'claude --version': { stdout: '2.1.70 (Claude Code)' },
-      'claude --help': { stdout: '--effort <level>  Effort level for the current session (low, medium, high)' },
-      'codex --version': { stdout: 'codex-cli 0.117.0' },
-    });
+  let home: string;
+  let catalog: LocalModelCatalog;
 
-    const capabilities = service.getCapabilities(true);
-    expect(capabilities.providers.claude.version).toBe('2.1.70');
-    expect(capabilities.providers.claude.reasoningEfforts).toEqual(['low', 'medium', 'high']);
-    expect(capabilities.providers.claude.models).toEqual([
-      'sonnet',
-      'opus',
-      'haiku',
-      'sonnet[1m]',
-      'opusplan',
-      'claude-sonnet-4-6',
-      'claude-opus-4-1-20250805',
-      'claude-opus-4-20250514',
-      'claude-sonnet-4-20250514',
-      'claude-3-5-haiku-20241022',
-    ]);
-    expect(capabilities.providers.claude.detectedFrom).toBe('help');
+  beforeEach(async () => {
+    home = await mkdtemp(path.join(os.tmpdir(), 'model-capabilities-'));
+    catalog = new LocalModelCatalog({ home, environment: {}, fetcher: vi.fn() });
+  });
+  afterEach(async () => { await rm(home, { recursive: true, force: true }); });
+
+  function service(version = '0.128.0', help = '--effort <level> (low, medium, high)') {
+    const runner = vi.fn((bin: string, args: string[]) => ({
+      stdout: args[0] === '--help' ? help : bin.includes('codex') ? `codex-cli ${version}` : '2.2.0 (Claude Code)',
+      stderr: '', status: 0,
+    }));
+    return { runner, capabilities: new RuntimeCapabilitiesService(runner, 60_000, catalog) };
+  }
+
+  it('reads snapshots without running commands, deduplicates async discovery and caches it', async () => {
+    const { runner, capabilities } = service();
+    expect(capabilities.getCapabilities()).toMatchObject({ checkedAt: 0, discoveryState: 'pending' });
+    expect(runner).not.toHaveBeenCalled();
+    expect(capabilities.normalizeReasoningEffort('codex', 'xhigh')).toBe('xhigh');
+    expect(capabilities.normalizeReasoningEffort('codex', 'invalid')).toBeUndefined();
+    await Promise.all([capabilities.refresh(), capabilities.refresh()]);
+    expect(runner).toHaveBeenCalledTimes(3);
+    await capabilities.refresh();
+    capabilities.getCapabilities();
+    expect(runner).toHaveBeenCalledTimes(3);
   });
 
-  it('keeps Claude max only when the installed help output exposes it', () => {
-    const service = createService({
-      'claude --version': { stdout: '2.2.0 (Claude Code)' },
-      'claude --help': { stdout: '--effort <level>  Effort level for the current session (low, medium, high, max)\n--model <model>  Model for the current session. Provide an alias for the latest model (e.g. \'sonnet\' or \'opus\') or a model\'s full name (e.g. \'claude-sonnet-4-6\').' },
-      'codex --version': { stdout: 'codex-cli 0.117.0' },
-    });
-
-    const capabilities = service.getCapabilities(true);
-    expect(capabilities.providers.claude.reasoningEfforts).toEqual(['low', 'medium', 'high', 'max']);
-    expect(capabilities.providers.claude.models).toEqual([
-      'sonnet',
-      'opus',
-      'haiku',
-      'sonnet[1m]',
-      'opusplan',
-      'claude-sonnet-4-6',
-      'claude-opus-4-1-20250805',
-      'claude-opus-4-20250514',
-      'claude-sonnet-4-20250514',
-      'claude-3-5-haiku-20241022',
-    ]);
+  it('uses versions only for efforts, never to manufacture model permissions', async () => {
+    for (const version of ['0.90.0', '0.117.0', '0.128.0']) {
+      const { capabilities } = service(version);
+      const result = await capabilities.refresh();
+      expect(result.providers.codex.models).toEqual([]);
+      expect(result.providers.codex.reasoningEfforts.includes('xhigh')).toBe(version !== '0.90.0');
+    }
   });
 
-  it('uses Codex version thresholds before exposing newer efforts and models', () => {
-    const latestService = createService({
-      'claude --version': { stdout: '2.1.70 (Claude Code)' },
-      'claude --help': { stdout: '--effort <level>  Effort level for the current session (low, medium, high)' },
-      'codex --version': { stdout: 'codex-cli 0.128.0' },
-    });
-    expect(latestService.getCapabilities(true).providers.codex.reasoningEfforts).toEqual(['low', 'medium', 'high', 'xhigh']);
-    expect(latestService.getCapabilities(true).providers.codex.models).toEqual([
-      'gpt-5.5',
-      'gpt-5.4',
-      'gpt-5.4-mini',
-      'gpt-5.4-nano',
-      'gpt-5-codex',
-      'gpt-5',
-    ]);
-
-    const newService = createService({
-      'claude --version': { stdout: '2.1.70 (Claude Code)' },
-      'claude --help': { stdout: '--effort <level>  Effort level for the current session (low, medium, high)' },
-      'codex --version': { stdout: 'codex-cli 0.117.0' },
-    });
-    expect(newService.getCapabilities(true).providers.codex.reasoningEfforts).toEqual(['low', 'medium', 'high', 'xhigh']);
-    expect(newService.getCapabilities(true).providers.codex.models).toEqual(['gpt-5', 'gpt-5.4', 'gpt-5.4-mini']);
-
-    const oldService = createService({
-      'claude --version': { stdout: '2.1.70 (Claude Code)' },
-      'claude --help': { stdout: '--effort <level>  Effort level for the current session (low, medium, high)' },
-      'codex --version': { stdout: 'codex-cli 0.90.0' },
-    });
-    expect(oldService.getCapabilities(true).providers.codex.reasoningEfforts).toEqual(['low', 'medium', 'high']);
-    expect(oldService.getCapabilities(true).providers.codex.models).toEqual(['gpt-5']);
+  it('merges help examples and local candidates, without claiming authorization', async () => {
+    await mkdir(path.join(home, '.claude'));
+    await writeFile(path.join(home, '.claude/settings.json'), JSON.stringify({ model: 'custom-claude' }));
+    const { capabilities } = service('0.128.0', "--effort <level> (low, medium, high, max)\n--model <model> 'opus' 'custom-claude'");
+    const result = await capabilities.refresh();
+    expect(result.providers.claude.models).toEqual(['custom-claude', 'opus']);
+    expect(result.providers.claude.modelDetails?.[0]).toEqual({ modelId: 'custom-claude', sources: ['local-config', 'cli-help'] });
+    expect(result.providers.claude.reasoningEfforts).toContain('max');
+    expect(capabilities.normalizeReasoningEffort('claude', 'xhigh')).toBeUndefined();
+    expect(capabilities.normalizeReasoningEffort('claude', 'high')).toBe('high');
   });
 
-  it('normalizes unsupported reasoning effort values away', () => {
-    const service = createService({
-      'claude --version': { stdout: '2.1.70 (Claude Code)' },
-      'claude --help': { stdout: '--effort <level>  Effort level for the current session (low, medium, high)' },
-      'codex --version': { stdout: 'codex-cli 0.117.0' },
-    });
+  it('does not treat nonzero exits or errors containing a version as installed runtimes', async () => {
+    const capabilities = new RuntimeCapabilitiesService(() => ({
+      stdout: '0.128.0 --effort low medium high', stderr: '', status: 1,
+    }), 0, catalog);
+    const result = await capabilities.refresh();
+    expect(result.providers.codex).toMatchObject({ available: false, models: [], reasoningEfforts: [] });
+    expect(result.providers.claude).toMatchObject({ available: false, models: [], reasoningEfforts: [] });
+  });
 
-    expect(service.normalizeReasoningEffort('claude', 'max')).toBeUndefined();
-    expect(service.normalizeReasoningEffort('claude', 'high')).toBe('high');
+  it('does not infer Claude effort support if help is missing', async () => {
+    const { capabilities } = service('0.128.0', 'unrecognized help format');
+    const result = await capabilities.refresh();
+    expect(result.providers.claude.reasoningEfforts).toEqual([]);
   });
 });

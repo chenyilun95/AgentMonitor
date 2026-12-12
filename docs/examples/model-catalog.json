@@ -1,0 +1,34 @@
+{
+  "runtimes": {
+    "codex": { "models": ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-5.5"] },
+    "claude": { "models": ["claude-opus-5-5", "claude-fable-5-2"] }
+  },
+  "connections": [
+    {
+      "id": "mr-responses",
+      "label": "MR GPT (API only)",
+      "protocol": "responses",
+      "baseUrl": "https://gateway.example.com/protocol/openai/v1",
+      "keyEnv": "MR_API_KEY",
+      "models": ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-5.5"]
+    },
+    {
+      "id": "mr-anthropic",
+      "label": "MR Claude (API only)",
+      "protocol": "anthropic",
+      "auth": "bearer",
+      "baseUrl": "https://gateway.example.com/protocol/anthropic/v1",
+      "keyEnv": "MR_API_KEY",
+      "models": ["claude-opus-5-5", "claude-fable-5-2"]
+    },
+    {
+      "id": "mr-chat",
+      "label": "MR Gemini (API only; no Agent runner)",
+      "protocol": "chat-completions",
+      "chatTokenParameter": "max_tokens",
+      "baseUrl": "https://gateway.example.com/protocol/openai/v1",
+      "keyEnv": "MR_API_KEY",
+      "models": ["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"]
+    }
+  ]
+}

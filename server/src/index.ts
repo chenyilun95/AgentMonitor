@@ -38,11 +38,13 @@ import { GpuMonitorService } from './services/GpuMonitorService.js';
 import { gpuMonitorRoutes } from './routes/gpu-monitor.js';
 import { wikiRoutes, publicWikiRoutes, publicWikiIndexRoutes } from './routes/wiki.js';
 import type { Agent } from './models/Agent.js';
+import { runtimeCapabilities } from './services/RuntimeCapabilities.js';
 import { sanitizeAgentListSnapshot } from './utils/agentSnapshot.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export function createApp() {
+  void runtimeCapabilities.refresh().catch(() => console.warn('[models] Local discovery failed'));
   const app = express();
   const httpServer = createServer(app);
   const io = new Server(httpServer, {

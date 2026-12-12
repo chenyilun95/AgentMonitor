@@ -325,6 +325,77 @@
 .dashboard-toolbar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.dashboard-search-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dashboard-search {
+  margin-bottom: 20px;
+}
+
+.dashboard-search-controls p {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.dashboard-search-hint {
+  margin-top: 6px;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.history-search-summary,
+.history-search-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.history-search-list {
+  display: grid;
+  gap: 12px;
+  list-style: none;
+  margin: 16px 0;
+}
+
+.history-search-result {
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-input);
+  overflow-wrap: anywhere;
+}
+
+.history-search-meta {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.history-search-snippet {
+  margin-top: 10px;
+}
+
+.history-search-snippet p {
+  white-space: pre-wrap;
+}
+
+.history-search-snippet mark {
+  color: var(--text);
+  background: var(--primary-dim);
+  font-weight: 600;
+}
+
+.dashboard-search-error {
+  display: grid;
+  justify-items: start;
   gap: 8px;
 }
 

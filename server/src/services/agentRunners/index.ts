@@ -9,6 +9,7 @@ const runners: Record<AgentProvider, AgentRunner> = {
 };
 
 export function getAgentRunner(provider: AgentProvider): AgentRunner {
+  if (provider !== 'claude' && provider !== 'codex') throw new Error('Unsupported Agent runtime');
   return runners[provider];
 }
 

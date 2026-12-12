@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { ModelCapabilitiesPanel } from '../components/ModelCapabilitiesPanel';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, type AgentProvider, type DirListing, type Template, type SessionInfo, type RuntimeCapabilities, type Skill } from '../api/client';
 import { useTranslation } from '../i18n';
 import { getInstructionFileName, replaceInstructionFileName } from '../lib/instructionFiles';
@@ -16,6 +17,8 @@ import {
 
 export function CreateAgent() {
   const navigate = useNavigate();
+  const location = useLocation();
+  const initialPrompt: string | undefined = typeof location.state?.initialPrompt === 'string' ? location.state.initialPrompt : undefined;
   const [searchParams] = useSearchParams();
   const { t } = useTranslation();
   const [cloneSource, setCloneSource] = useState<string | null>(null);
@@ -23,7 +26,7 @@ export function CreateAgent() {
   const [name, setName] = useState('');
   const nameManualRef = useRef(false);
   const [directory, setDirectory] = useState('');
-  const [prompt, setPrompt] = useState('');
+  const [prompt, setPrompt] = useState(initialPrompt || '');
   const [providerInstructions, setProviderInstructions] = useState('');
   const [instructionTouched, setInstructionTouched] = useState(false);
   const [adminEmail, setAdminEmail] = useState('');
@@ -42,6 +45,7 @@ export function CreateAgent() {
   const [labelsInput, setLabelsInput] = useState('');
   const [resumeSession, setResumeSession] = useState('');
   const [model, setModel] = useState<ModelSelection>('default');
+  const providerModels = useRef<Partial<Record<AgentProvider, string>>>({});
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffortSelection>('default');
   const [workspaceMode, setWorkspaceMode] = useState<'worktree' | 'direct'>('direct');
   const [runtimeCapabilities, setRuntimeCapabilities] = useState<RuntimeCapabilities | null>(null);
@@ -65,6 +69,10 @@ export function CreateAgent() {
   const [pathHistory, setPathHistory] = useState<Record<string, string[]>>({});
   const [showPathDropdown, setShowPathDropdown] = useState(false);
   const isDropdownInteractingRef = useRef(false);
+
+  useEffect(() => {
+    if (initialPrompt !== undefined) setPrompt(initialPrompt);
+  }, [location.key, initialPrompt]);
 
   useEffect(() => {
     api.getTemplates().then(setTemplates).catch(() => {});
@@ -182,9 +190,10 @@ export function CreateAgent() {
   };
 
   const handleProviderChange = (nextProvider: AgentProvider) => {
+    providerModels.current[provider] = model;
     setProvider(nextProvider);
     setReasoningEffort((current) => normalizeReasoningEffortSelection(nextProvider, current, runtimeCapabilities));
-    setModel((current) => normalizeModelSelection(nextProvider, current, runtimeCapabilities));
+    setModel(providerModels.current[nextProvider] ?? 'default');
     if (directory) {
       void checkInstructionFile(directory, nextProvider);
     }
@@ -629,6 +638,8 @@ export function CreateAgent() {
             </option>
           ))}
         </select>
+        <ModelCapabilitiesPanel provider={provider} model={model} capabilities={runtimeCapabilities}
+          onModelChange={setModel} onCapabilitiesChange={setRuntimeCapabilities} />
       </div>
 
       <div className="form-group">

@@ -31,9 +31,9 @@ vi.mock('../src/api/client', async () => {
   };
 });
 
-function renderCreateAgent() {
+function renderCreateAgent(initialPrompt?: string) {
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[{ pathname: '/create', state: { initialPrompt } }]}>
       <LanguageProvider>
         <CreateAgent />
       </LanguageProvider>
@@ -44,6 +44,25 @@ function renderCreateAgent() {
 describe('CreateAgent', () => {
   afterEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('prefills the shared navigation input without creating until the form is confirmed', async () => {
+    vi.mocked(api.getTemplates).mockResolvedValue([]);
+    vi.mocked(api.getSkills).mockResolvedValue([]);
+    vi.mocked(api.getSessions).mockResolvedValue([]);
+    vi.mocked(api.getSettings).mockResolvedValue({
+      agentRetentionMs: 86_400_000, promptSuggestions: [], pathHistory: {}, deleteSessionFilesPolicy: 'keep',
+    });
+    vi.mocked(api.getRuntimeCapabilities).mockResolvedValue({
+      checkedAt: 1,
+      providers: {
+        claude: { available: true, reasoningEfforts: [], models: [], detectedFrom: 'fallback' },
+        codex: { available: true, reasoningEfforts: [], models: [], detectedFrom: 'fallback' },
+      },
+    });
+    renderCreateAgent('修复登录 & redirects');
+    expect(await screen.findByDisplayValue('修复登录 & redirects')).toBeInTheDocument();
+    expect(api.createAgent).not.toHaveBeenCalled();
   });
 
   it('defaults permission automation flags on', async () => {

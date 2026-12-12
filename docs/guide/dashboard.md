@@ -18,7 +18,8 @@ Each agent is displayed as a rich information card showing:
 
 ## Actions
 
-- **+ New Agent**: Navigate to the agent creation form
+- **Unified task/search input**: The original top-navigation input is the only creation/search input, with **Search** beside it. **Enter** and **+** retain the original behavior: create a wiki source agent when a wiki directory is configured; otherwise open the creation form with the task prefilled. Click **Search** to search that same text across saved agent histories without creating an agent. The dashboard displays results only, not another search input. Edit the original input and click **Search** again to change the query. Enter used to confirm IME composition does not submit.
+- **History search**: Searches include user/assistant/system messages and tool names, inputs and outputs, not just the latest preview, across all agents including hidden external and wiki agents. Matching is case-insensitive and supports Chinese text; space-separated keywords must all occur within the same message. Results show highlighted excerpts, message role/time and the owning agent, newest first, with pagination. Click an agent name to open its conversation, or **Refresh results** to include new messages. Press Escape or Cancel to restore the normal dashboard. Deleted, cleared or unimported history is not searchable. This feature requires the updated backend to be running.
 - **Stop All**: Stop all running agents at once
 - **Delete**: Remove a stopped internal agent. If configured as `ask` or `do not purge`, a confirm dialog appears and lets you choose whether to purge CLI session files by `sessionId`
 - **Settings**: Configure auto-delete retention for stopped internal agents and default session-file delete policy (`ask` / `do not purge` / `always purge`)

@@ -229,6 +229,22 @@ describe('Agent operator routes', () => {
     expect((state.body as any).pid).toBeUndefined();
   });
 
+  it.each(['gemini', 'unknown', '__proto__'])('rejects unknown runtime %s rather than treating it as Claude', async (provider) => {
+    const res = await request(app, 'POST', '/api/agents', { name: 'Invalid runtime', directory: tmpDir, provider, prompt: '' });
+    expect(res.status).toBe(400);
+    expect((res.body as { error: string }).error).toContain('provider must be');
+    expect(store.getAllAgents()).toHaveLength(0);
+  });
+
+  it('preserves omitted provider compatibility and undiscovered saved model IDs', async () => {
+    const res = await request(app, 'POST', '/api/agents', {
+      name: 'Custom model draft', directory: tmpDir, prompt: '', flags: { model: 'private-model-from-old-config' },
+    });
+    expect(res.status).toBe(201);
+    expect((res.body as Agent).config.provider).toBe('claude');
+    expect((res.body as Agent).config.flags.model).toBe('private-model-from-old-config');
+  });
+
   it('returns logs and operator context for an agent', async () => {
     const agent: Agent = {
       id: 'agent-1',

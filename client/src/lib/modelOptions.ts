@@ -2,30 +2,12 @@ import type { AgentProvider, RuntimeCapabilities } from '@agent-monitor/shared';
 
 export type ModelSelection = string | 'default';
 
-const FALLBACK_MODELS: Record<AgentProvider, string[]> = {
-  claude: [
-    'sonnet',
-    'opus',
-    'haiku',
-    'sonnet[1m]',
-    'opusplan',
-    'claude-sonnet-4-6',
-    'claude-opus-4-1-20250805',
-    'claude-opus-4-20250514',
-    'claude-sonnet-4-20250514',
-    'claude-3-5-haiku-20241022',
-  ],
-  codex: ['gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini', 'gpt-5.4-nano', 'gpt-5-codex', 'gpt-5'],
-};
-
 export function getSupportedModels(
   provider: AgentProvider,
   runtimeCapabilities?: RuntimeCapabilities | null,
 ): string[] {
   const detected = runtimeCapabilities?.providers?.[provider]?.models;
-  return detected && detected.length > 0
-    ? detected
-    : FALLBACK_MODELS[provider];
+  return detected ?? [];
 }
 
 export function isModelSupported(
@@ -40,7 +22,7 @@ export function normalizeModelSelection(
   provider: AgentProvider,
   model: unknown,
   runtimeCapabilities?: RuntimeCapabilities | null,
-  keepUnknown = false,
+  keepUnknown = true,
 ): ModelSelection {
   if (typeof model !== 'string' || !model.trim()) return 'default';
   const normalized = model.trim();
@@ -54,9 +36,9 @@ export function getModelOptions(
   selectedModel?: string,
 ): Array<{ value: ModelSelection; label: string }> {
   const supported = getSupportedModels(provider, runtimeCapabilities);
-  const options = ['default', ...supported] as ModelSelection[];
+  const options = [...new Set(['default', ...supported])] as ModelSelection[];
 
-  if (selectedModel && !supported.includes(selectedModel)) {
+  if (selectedModel && !options.includes(selectedModel)) {
     options.push(selectedModel);
   }
 
