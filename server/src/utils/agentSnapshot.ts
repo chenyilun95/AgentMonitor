@@ -103,6 +103,7 @@ export function sanitizeAgentSnapshotPage(
       hasMore: start > 0,
       total: safeAgent.messages.length,
       oldestMessageId: messages[0]?.id,
+      userTurnOffset: safeAgent.messages.slice(0, start).filter(message => message.role === 'user').length,
     },
   };
 }

@@ -5,6 +5,10 @@ export function mergeSentMessage(
   result: { agent: AgentClientView; queuedMessage?: AgentQueuedMessage },
 ): AgentClientView {
   if (!current || current.id !== result.agent.id) return result.agent;
+  const currentRevision = current.historyRevision ?? 0;
+  const responseRevision = result.agent.historyRevision ?? 0;
+  if (currentRevision > responseRevision) return current;
+  if (currentRevision < responseRevision) return result.agent;
 
   // HTTP responses and socket deltas can arrive in either order. Retain the
   // messages already streamed while also filling any gaps from the response.
@@ -18,14 +22,17 @@ export function mergeSentMessage(
   // not put an already started turn back into the queue.
   for (const message of messages) queuedById.delete(message.id);
   const latest = current.lastActivity > result.agent.lastActivity ? current : result.agent;
+  const earliest = !result.agent.messagePage ? result.agent
+    : !current.messagePage ? current
+      : (current.messagePage.userTurnOffset ?? 0) <= (result.agent.messagePage.userTurnOffset ?? 0) ? current : result.agent;
 
   return {
     ...latest,
     messages,
     queuedMessages: [...queuedById.values()].sort((a, b) => a.createdAt - b.createdAt),
-    messagePage: current.messagePage ? {
-      ...current.messagePage,
-      total: Math.max(current.messagePage.total, result.agent.messagePage?.total || 0, messages.length),
-    } : result.agent.messagePage,
+    messagePage: {
+      ...(earliest.messagePage ?? { hasMore: false, userTurnOffset: 0, oldestMessageId: messages[0]?.id }),
+      total: Math.max(current.messagePage?.total ?? 0, result.agent.messagePage?.total ?? 0, messages.length),
+    },
   };
 }

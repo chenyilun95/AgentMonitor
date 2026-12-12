@@ -67,6 +67,7 @@ describe('agent snapshot utilities', () => {
       hasMore: true,
       total: 6,
       oldestMessageId: 'm5',
+      userTurnOffset: 2,
     });
 
     const earlier = sanitizeAgentSnapshotPage(agent, {
@@ -75,5 +76,11 @@ describe('agent snapshot utilities', () => {
     });
     expect(earlier.messages.map(message => message.id)).toEqual(['m3', 'm4']);
     expect(earlier.messagePage?.hasMore).toBe(true);
+    expect(earlier.messagePage?.userTurnOffset).toBe(1);
+    const first = sanitizeAgentSnapshotPage(agent, { messageLimit: 3, beforeMessageId: 'm3' });
+    expect(first.messagePage?.userTurnOffset).toBe(0);
+    const midTurn = sanitizeAgentSnapshotPage(agent, { messageLimit: 3 });
+    expect(midTurn.messages[0].role).toBe('assistant');
+    expect(midTurn.messagePage?.userTurnOffset).toBe(2);
   });
 });

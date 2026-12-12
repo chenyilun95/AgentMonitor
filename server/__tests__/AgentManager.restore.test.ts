@@ -128,6 +128,52 @@ describe('AgentManager restoreConversation', () => {
     expect(startProcessSpy).toHaveBeenCalledOnce();
   });
 
+  it('clears a previous restore seed when rewinding again to the first turn', async () => {
+    const agent: Agent = {
+      id: 'repeat-restore', name: 'Repeated restore', status: 'stopped',
+      config: { provider: 'claude', directory: tmpDir, prompt: '', flags: {} },
+      messages: [
+        { id: 'user-1', role: 'user', content: 'Old context', timestamp: 1 },
+        { id: 'reply-1', role: 'assistant', content: 'Old reply', timestamp: 2 },
+        { id: 'user-2', role: 'user', content: 'Second turn', timestamp: 3 },
+      ],
+      lastActivity: 3, createdAt: 1,
+    };
+    store.saveAgent(agent);
+    await manager.restoreConversation(agent.id, 1, false, true);
+    expect(agent.restoredConversationSeed).toContain('Old context');
+    expect(agent.historyRevision).toBe(1);
+    await manager.restoreConversation(agent.id, 0, false, true);
+    expect(agent.messages).toEqual([]);
+    expect(agent.restoredConversationSeed).toBeUndefined();
+    expect(agent.historyRevision).toBe(2);
+    vi.spyOn(manager as unknown as { startProcess: (agent: Agent) => void }, 'startProcess')
+      .mockImplementation(() => {});
+    manager.sendMessage(agent.id, 'Start fresh');
+    expect(agent.config.prompt).toBe('Start fresh');
+  });
+
+  it('discards restore metadata on a new conversation and persists its revision', async () => {
+    const backupPath = path.join(tmpDir, 'session.pre-restore');
+    fs.writeFileSync(backupPath, 'Old conversation');
+    const agent: Agent = {
+      id: 'reset-history', name: 'Reset history', status: 'stopped',
+      config: { provider: 'claude', directory: tmpDir, prompt: '', flags: {} },
+      messages: [], lastActivity: 1, createdAt: 1, historyRevision: 4,
+      preRestoreSnapshot: { messages: [], jsonlBackupPath: backupPath },
+      pendingQuestion: { id: 'question', toolUseId: 'tool', questions: [], sourceMessageId: 'source', createdAt: 1 },
+    };
+    store.saveAgent(agent);
+    manager.newConversation(agent.id);
+    expect(agent.historyRevision).toBe(5);
+    expect(agent.preRestoreSnapshot).toBeUndefined();
+    expect(agent.pendingQuestion).toBeUndefined();
+    expect(fs.existsSync(backupPath)).toBe(false);
+    await new Promise(resolve => setTimeout(resolve, 200));
+    const reloaded = new AgentStore(tmpDir);
+    expect(reloaded.getAgent(agent.id)?.historyRevision).toBe(5);
+  });
+
   it('does not guess Worktree integration state merely because a new turn starts', () => {
     const agent: Agent = {
       id: 'agent-new-work-after-merge',

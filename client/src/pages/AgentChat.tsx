@@ -13,6 +13,7 @@ import { getAgentStatusClass, getAgentStatusLabel } from '../lib/agentStatus';
 import { buildCommitPrompt, buildMergeToBasePrompt, buildUpdateFromBasePrompt } from '../lib/commitPrompt';
 import { buildResumeCommand } from '../lib/resumeCommand';
 import { mergeSentMessage } from '../lib/mergeSentMessage';
+import { getHistoryTurns } from '../lib/historyTurns';
 import { getSlashCommandDefinitions, executeSlashCommand } from '../lib/slashCommands';
 import {
   getReasoningEffortLabel,
@@ -31,6 +32,11 @@ const TerminalView = lazy(() => import('../components/TerminalView').then(module
 })));
 
 export function AgentChat() {
+  const { id } = useParams<{ id: string }>();
+  return <AgentChatSession key={id} />;
+}
+
+function AgentChatSession() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -77,6 +83,18 @@ export function AgentChat() {
   const [showMobileActions, setShowMobileActions] = useState(false);
   const [loadingEarlierMessages, setLoadingEarlierMessages] = useState(false);
   const [scrollingToTop, setScrollingToTop] = useState(false);
+  const fetchSequenceRef = useRef(0);
+  const historyRevisionRef = useRef(0);
+  historyRevisionRef.current = Math.max(historyRevisionRef.current, agent?.historyRevision ?? 0);
+
+  const resetHistoryState = useCallback(() => {
+    setLocalMessages([]);
+    setInputRequired(null);
+    setExpandedTools(new Set());
+    setShowHistoryPicker(false);
+    inputHistoryRef.current = [];
+    historyIdxRef.current = -1;
+  }, []);
 
   const addLocalMessage = (content: string, role = 'system') => {
     const timestamp = Date.now();
@@ -123,19 +141,28 @@ export function AgentChat() {
 
   const fetchAgent = useCallback(async (forceOverwrite = false) => {
     if (!id) return;
+    const sequence = ++fetchSequenceRef.current;
     try {
       const data = await api.getAgent(id, { messageLimit: CHAT_MESSAGE_PAGE_SIZE });
+      const revision = data.historyRevision ?? 0;
+      if (sequence !== fetchSequenceRef.current || revision < historyRevisionRef.current) return;
+      if (revision > historyRevisionRef.current) resetHistoryState();
+      historyRevisionRef.current = revision;
       setLoadError(false);
       void refreshDirectPeers(data);
       setAgent(prev => {
-        if (!prev || forceOverwrite) return data;
+        if (!prev || prev.id !== data.id || forceOverwrite || (prev.historyRevision ?? 0) !== revision) return data;
         // Polling returns only the latest page. Merge it with any older pages
         // already loaded locally and retain optimistic messages.
         const byId = new Map(prev.messages.map(message => [message.id, message]));
         for (const message of data.messages) byId.set(message.id, message);
         const messages = [...byId.values()];
-        const messagePage = prev.messagePage?.hasMore === false
-          ? { ...data.messagePage, ...prev.messagePage, total: data.messagePage?.total ?? prev.messagePage.total }
+        const messagePage = prev.messages.length > 0
+          ? {
+            ...data.messagePage,
+            ...(prev.messagePage ?? { hasMore: false, userTurnOffset: 0, oldestMessageId: prev.messages[0].id }),
+            total: Math.max(data.messagePage?.total ?? 0, messages.length),
+          }
           : data.messagePage;
         return { ...data, messages, messagePage };
       });
@@ -157,9 +184,9 @@ export function AgentChat() {
       // A temporary network/server interruption must not eject the user from
       // the conversation. Keep the current snapshot and retry through the
       // socket reconnect/fallback polling paths.
-      setLoadError(true);
+      if (sequence === fetchSequenceRef.current) setLoadError(true);
     }
-  }, [id, refreshDirectPeers]);
+  }, [id, refreshDirectPeers, resetHistoryState]);
 
   const loadEarlierMessages = useCallback(async () => {
     const current = agentRef.current;
@@ -172,8 +199,14 @@ export function AgentChat() {
         messageLimit: CHAT_MESSAGE_PAGE_SIZE,
         beforeMessageId,
       });
+      const revision = page.historyRevision ?? 0;
+      if (revision < historyRevisionRef.current) return;
+      if (revision !== (current.historyRevision ?? 0)) {
+        await fetchAgent();
+        return;
+      }
       setAgent(prev => {
-        if (!prev) return page;
+        if (!prev || prev.id !== page.id || (prev.historyRevision ?? 0) !== revision) return prev;
         const existingIds = new Set(prev.messages.map(message => message.id));
         return {
           ...prev,
@@ -189,7 +222,7 @@ export function AgentChat() {
     } finally {
       setLoadingEarlierMessages(false);
     }
-  }, [id, loadingEarlierMessages]);
+  }, [id, loadingEarlierMessages, fetchAgent]);
 
   useEffect(() => {
     setDirectPeers([]);
@@ -235,18 +268,23 @@ export function AgentChat() {
 
     const onUpdate = (data: { agentId: string; agent: Agent }) => {
       if (data.agentId === id && data.agent) {
+        const revision = data.agent.historyRevision ?? 0;
+        if (revision < historyRevisionRef.current) return;
+        if (revision > historyRevisionRef.current) resetHistoryState();
+        historyRevisionRef.current = revision;
         markSocketActivity();
         setAgent(prev => {
-          if (!prev) return data.agent;
+          if (!prev || (prev.historyRevision ?? 0) !== revision) return data.agent;
           const byId = new Map(prev.messages.map(m => [m.id, m]));
           for (const m of data.agent.messages) byId.set(m.id, m);
           const messages = [...byId.values()];
           return {
             ...data.agent,
             messages,
-            messagePage: prev.messagePage
-              ? { ...prev.messagePage, total: Math.max(prev.messagePage.total, messages.length) }
-              : undefined,
+            messagePage: {
+              ...(data.agent.messagePage ?? { hasMore: false, userTurnOffset: 0, oldestMessageId: messages[0]?.id }),
+              total: Math.max(data.agent.messagePage?.total ?? 0, messages.length),
+            },
           };
         });
       }
@@ -280,7 +318,16 @@ export function AgentChat() {
     socket.on('agent:input_required', onInputRequired);
     const onSnapshot = (data: { agentId: string; agent: Agent }) => {
       if (data.agentId !== id || !data.agent) return;
+      const revision = data.agent.historyRevision ?? 0;
+      if (revision < historyRevisionRef.current) return;
       markSocketActivity();
+      if (revision > historyRevisionRef.current) {
+        historyRevisionRef.current = revision;
+        resetHistoryState();
+        setAgent({ ...data.agent, messages: [], messagePage: undefined });
+        void fetchAgent();
+        return;
+      }
       setAgent(prev => prev ? {
         ...prev,
         ...data.agent,
@@ -321,7 +368,7 @@ export function AgentChat() {
       socket.off('agent:snapshot', onSnapshot);
       socket.off('connect', onReconnect);
     };
-  }, [id, fetchAgent]);
+  }, [id, fetchAgent, resetHistoryState]);
 
   const scrollToLatestMessage = useCallback(() => {
     virtuosoRef.current?.scrollTo({ top: Number.MAX_SAFE_INTEGER, behavior: 'smooth' });
@@ -416,8 +463,8 @@ export function AgentChat() {
             escTimerRef.current = null;
           }
           const currentAgent = agentRef.current;
-          const turns = currentAgent?.messages.filter(m => m.role === 'user') || [];
-          setHistoryPickerIdx(Math.max(turns.length - 1, 0));
+          const { currentTurnCount } = getHistoryTurns(currentAgent);
+          setHistoryPickerIdx(Math.max(currentTurnCount - 1, 0));
           setShowHistoryPicker(true);
         } else {
           // First Esc — wait to see if a second follows (debounce)
@@ -436,13 +483,14 @@ export function AgentChat() {
       }
       // Arrow-key navigation inside history picker
       if (showHistoryPicker) {
-        const userTurns = (agent as any)?.preRestoreUserTurns ?? agent?.messages.filter(m => m.role === 'user') ?? [];
+        const { turns: userTurns, offset } = getHistoryTurns(agent);
+        if (userTurns.length === 0) return;
         if (e.key === 'ArrowDown') {
           e.preventDefault();
-          setHistoryPickerIdx(i => Math.max(i - 1, 0));
+          setHistoryPickerIdx(index => Math.max(index - 1, offset));
         } else if (e.key === 'ArrowUp') {
           e.preventDefault();
-          setHistoryPickerIdx(i => Math.min(i + 1, userTurns.length - 1));
+          setHistoryPickerIdx(index => Math.min(index + 1, offset + userTurns.length - 1));
         } else if (e.key === 'Enter') {
           e.preventDefault();
           void restoreHistoryTurn(historyPickerIdx);

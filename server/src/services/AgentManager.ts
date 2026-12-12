@@ -2285,6 +2285,7 @@ export class AgentManager extends EventEmitter {
     agent.queuedMessages = [];
     agent.queuePaused = false;
     agent.messages = [];
+    agent.historyRevision = (agent.historyRevision ?? 0) + 1;
     agent.status = 'stopped';
     agent.runOutcome = 'canceled';
     agent.pid = undefined;
@@ -2295,8 +2296,13 @@ export class AgentManager extends EventEmitter {
     agent.contextWindow = undefined;
     agent.structuredOutput = undefined;
     agent.restoredConversationSeed = undefined;
+    if (agent.preRestoreSnapshot?.jsonlBackupPath) {
+      try { unlinkSync(agent.preRestoreSnapshot.jsonlBackupPath); } catch {}
+    }
+    delete agent.preRestoreSnapshot;
     this.releaseCodeSnapshots(agent);
     agent.pendingPlan = undefined;
+    agent.pendingQuestion = undefined;
     agent.lastActivity = Date.now();
     delete agent.config.flags.resume;
 
@@ -2757,6 +2763,8 @@ export class AgentManager extends EventEmitter {
     }
 
     if (restoreConv) {
+      agent.historyRevision = (agent.historyRevision ?? 0) + 1;
+      agent.restoredConversationSeed = undefined;
       if (agent.messages.length > 0) {
         agent.restoredConversationSeed = agent.messages
           .map(m => `[${m.role}]: ${m.content}`)

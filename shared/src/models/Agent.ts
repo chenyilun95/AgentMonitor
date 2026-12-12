@@ -109,6 +109,7 @@ export interface Agent {
   repositoryRoot?: string;
   projectKey?: string;
   messages: AgentMessage[];
+  historyRevision?: number;
   queuedMessages?: AgentQueuedMessage[];
   queuePaused?: boolean;
   pendingIntegrationCleanup?: boolean;
@@ -160,5 +161,6 @@ export interface AgentClientView extends Omit<Agent, 'preRestoreSnapshot' | 'log
     hasMore: boolean;
     total: number;
     oldestMessageId?: string;
+    userTurnOffset?: number;
   };
 }
